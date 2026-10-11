@@ -191,25 +191,31 @@ fun PamPreviewScreen(onBack: () -> Unit) {
     // 扫描 / 识别 / 解析三件事共用 isLoading 这一个闸门，所以只有文案是分开的
     var busyText by remember { mutableStateOf(LOADING_TEXT) }
 
-    // 播放状态
-    var spriteSel by remember { mutableIntStateOf(0) }
+    // 播放状态。**只有主时间线**（用户 2026-10-11 定的）：sprite 表里其余条目是 Flash 符号库
+    // 的零件，单独播没有意义，所以没有"选哪条"这回事，也就没有 spriteSel。
     var frame by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf(false) }
     var frames by remember { mutableStateOf<List<List<PamTimeline.DrawOp>>>(emptyList()) }
     var framesError by remember { mutableStateOf<String?>(null) }
 
-    // 标签与图层，同样随时间线重算
+    // 标签与图层，同样随 PAM 重算
     var labelSpans by remember { mutableStateOf<List<PamTimeline.LabelSpan>>(emptyList()) }
     var layerRefs by remember { mutableStateOf<List<PamTimeline.LayerRef>>(emptyList()) }
     var showLayers by remember { mutableStateOf(false) }
 
-    // 隐藏集合**按时间线各记一份**（键 = `SpriteRef.index`，主时间线是 -1）：切到别的精灵
-    // 再切回来得还原成原样，所以不能只留一份。只有换了 PAM 才清空 —— 图层号只对同一份
-    // PAM 里的同一条时间线有意义，跨 PAM 沿用会张冠李戴。
-    var hiddenByTimeline by remember { mutableStateOf<Map<Int, Set<Int>>>(emptyMap()) }
+    // 界面上列的行（名字一样的节点合成一行，见 `PamTimeline.layerGroups`）。入口按钮的"N 层"、
+    // 弹窗列表、以及"已关掉几层"数的都是它 —— 数节点会数出 359 这种数字，跟用户看到的对不上。
+    val layerGroups = remember(layerRefs) { PamTimeline.layerGroups(layerRefs) }
+
+    // 图层管理里关掉的行。只播主时间线，所以一份就够，不必按时间线各记一份；换 PAM 才清空 ——
+    // 图层身份只对同一份 PAM 有意义，跨 PAM 沿用会张冠李戴。
+    //
+    // 元素是 `LayerKey`（顶层槽位号 + 嵌套路径）而不是光一个槽位号：`_custom` 这类容器底下
+    // 的子元件要能各自开关，光靠顶层槽位号分不开它们，见 `PamTimeline.DrawOp.subPath`。
+    var hiddenLayers by remember { mutableStateOf<Set<PamTimeline.LayerKey>>(emptySet()) }
 
     // ---- GIF 导出 ----
-    // 导出遵循**当前时间线选择与当前隐藏图层**（所见即所得），并以载入时那个 PAM 的所在目录
+    // 导出遵循**当前隐藏图层**（所见即所得），并以载入时那个 PAM 的所在目录
     // 作为落盘位置 —— 所以载入成功时要把目录留下来（pamPath 之后可能被用户改掉）。
     var loadedPamDir by remember { mutableStateOf<File?>(null) }
     var isExporting by remember { mutableStateOf(false) }
@@ -247,15 +253,14 @@ fun PamPreviewScreen(onBack: () -> Unit) {
         onDispose { held?.close() }
     }
 
-    // 求值：切换 PAM 或切换精灵时，把它这条时间线的每一帧都先算好。
+    // 求值：换一份 PAM 时，把主时间线的每一帧都先算好。
     // 纯算术（几十万次浮点），但帧数可达 2200+，所以放 Default 而不是主线程。
     //
     // 走 `evaluateAll` 而不是 `(0 until frameCount).map { evaluate(...) }`：后者每帧都从第 0 帧
-    // 重放，是 O(帧数²)，实测最坏一例（`ZOMBIE_DINO_STEGOSAURUS` 的 1936 帧）要 6.2 秒 ——
-    // 这正是实机上"切个精灵就卡很久"的来源。切精灵本来就会重跑这一整段，所以换个精灵卡一次。
-    LaunchedEffect(preview, spriteSel) {
+    // 重放，是 O(帧数²)，实测最坏一例（`ZOMBIE_DINO_STEGOSAURUS` 的 1936 帧）要 6.2 秒。
+    LaunchedEffect(preview) {
         val p = preview ?: return@LaunchedEffect
-        val ref = p.timelines.getOrNull(spriteSel) ?: return@LaunchedEffect
+        val ref = p.timeline
         // 错误随结果一起带回主线程再落 state，不在 Default 线程上写 Compose 状态
         val computed = withContext(Dispatchers.Default) {
             try {
@@ -268,7 +273,7 @@ fun PamPreviewScreen(onBack: () -> Unit) {
             } catch (ex: Exception) {
                 TimelineData(
                     emptyList(), emptyList(), emptyList(),
-                    "第 ${ref.name} 条时间线求值失败：${ex.message ?: ex.javaClass.simpleName}"
+                    "主时间线求值失败：${ex.message ?: ex.javaClass.simpleName}"
                 )
             }
         }
@@ -279,36 +284,24 @@ fun PamPreviewScreen(onBack: () -> Unit) {
         frame = 0
     }
 
-    // 换 PAM 才清空隐藏记录（切精灵不清，见 hiddenByTimeline 的说明）
-    LaunchedEffect(preview) { hiddenByTimeline = emptyMap() }
-
-    // 换 PAM 或换时间线：上一次的导出结果与范围选择都失效 —— 帧号与标签段都是**那条**时间线的
-    LaunchedEffect(preview, spriteSel) {
+    // 换 PAM：隐藏记录、上一次的导出结果与范围选择都失效 —— 图层身份只对同一份 PAM 有意义，
+    // 帧号与标签段也都是**那条**时间线的。
+    LaunchedEffect(preview) {
+        hiddenLayers = emptySet()
         exportResult = null
         exportError = null
         gifRange = -1
     }
 
-    // 当前这条时间线的隐藏集合 + 两个写入口。写的时候只动当前这条的记录，别的原样留着。
-    val currentTimelineIndex = preview?.timelines?.getOrNull(spriteSel)?.index
-    val hiddenLayers = currentTimelineIndex?.let { hiddenByTimeline[it] } ?: emptySet()
-
-    fun setLayerHidden(layer: Int, hide: Boolean) {
-        val key = currentTimelineIndex ?: return
-        val cur = hiddenByTimeline[key] ?: emptySet()
-        hiddenByTimeline = hiddenByTimeline + (key to if (hide) cur + layer else cur - layer)
-    }
-
-    // 三个批量按钮的落点：整个集合由弹窗算好（它才知道搜索过滤掉了哪些）再交过来
-    fun setHiddenSet(next: Set<Int>) {
-        val key = currentTimelineIndex ?: return
-        hiddenByTimeline = hiddenByTimeline + (key to next)
+    /** 勾/去勾若干行（批量按钮的落点由弹窗算好再交过来，见 `LayerDialog`）。 */
+    fun toggleLayers(keys: List<PamTimeline.LayerKey>, hide: Boolean) {
+        hiddenLayers = if (hide) hiddenLayers + keys else hiddenLayers - keys.toSet()
     }
 
     /**
      * 导出 GIF。产物写在 PAM 源文件旁，重名加 `~`。
      *
-     * 范围、图层、时间线都取自**当前选择**（所见即所得）；帧数据用当前已求值好的 `frames`，
+     * 范围与图层取自**当前选择**（所见即所得）；帧数据用当前已求值好的 `frames`，
      * 不重算。真正干活在 `Dispatchers.Default` 上（渲染两遍 + 量化 + LZW，中端机上秒级到分钟级）。
      */
     fun startExport() {
@@ -337,11 +330,10 @@ fun PamPreviewScreen(onBack: () -> Unit) {
             dither = gifDither,
             loopForever = gifLoop,
         )
-        val timelineName = p.timelines.getOrNull(spriteSel)?.name.orEmpty()
+        val timelineName = p.timeline.name
         val hidden = hiddenLayers
         val ops = frames
-        val sel = spriteSel
-        val fps = rateOf(p, spriteSel)
+        val fps = rateOf(p)
         // pamPath 此刻已被 !busy 闸住不可编辑，直接读就是"载入时那一份"
         val base = pamPath.trim()
             .removePrefix("file://").removePrefix("content://")
@@ -352,7 +344,6 @@ fun PamPreviewScreen(onBack: () -> Unit) {
                 val name = resolveUniqueOutputName(dir, gifBaseName(base, timelineName, span?.label), "gif")
                 PamGifExporter.export(
                     preview = p,
-                    timelineIndex = sel,
                     frames = ops,
                     hiddenLayers = hidden,
                     startFrame = start,
@@ -382,8 +373,8 @@ fun PamPreviewScreen(onBack: () -> Unit) {
         }
     }
 
-    // 按精灵自己的帧率推进。playing / frames 一变就重启，所以暂停即取消。
-    val rate = preview?.let { rateOf(it, spriteSel) } ?: 30.0
+    // 按主时间线自己的帧率推进。playing / frames 一变就重启，所以暂停即取消。
+    val rate = preview?.let { rateOf(it) } ?: 30.0
     LaunchedEffect(playing, frames, rate) {
         if (!playing || frames.isEmpty()) return@LaunchedEffect
         val period = (1000.0 / rate).toLong().coerceAtLeast(16L)
@@ -434,7 +425,6 @@ fun PamPreviewScreen(onBack: () -> Unit) {
             isLoading = false
             when (result) {
                 is PamPreviewRunner.LoadResult.Ok -> {
-                    spriteSel = 0
                     frame = 0
                     // 导出产物写在 PAM 源文件旁边：记下这一份的目录，之后用户改 pamPath 也不影响
                     loadedPamDir = pamFile.parentFile
@@ -783,7 +773,7 @@ fun PamPreviewScreen(onBack: () -> Unit) {
                             ResultRow("图片", "${p.pam.image.size} 张")
                             ResultRow("精灵", "${p.pam.sprite.size} 个")
                             ResultRow("解析成功", "${p.images.size} / ${p.pam.image.size} 张")
-                            ResultRow("时间线", "${p.timelines.size} 条")
+                            ResultRow("时间线", "${p.timeline.name}（${p.timeline.frameCount} 帧）")
                             if (p.skippedPlaceholders > 0) ResultRow(
                                 "跳过占位图",
                                 "${p.skippedPlaceholders} 张（1×1）"
@@ -808,7 +798,9 @@ fun PamPreviewScreen(onBack: () -> Unit) {
                     SectionHeader(
                         icon = Icons.Default.PlayArrow,
                         title = "播放",
-                        subtitle = "选一条时间线，按它的帧率播放"
+                        // 只播主时间线（用户 2026-10-11 定的）：sprite 表里其余条目是 Flash
+                        // 符号库的零件，单独播没有意义，所以这里没有"选哪条"的控件
+                        subtitle = "按主时间线的帧率播放"
                     )
                 }
                 item {
@@ -819,37 +811,17 @@ fun PamPreviewScreen(onBack: () -> Unit) {
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
-                            // 时间线可能几十条，横向滚动挑
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                p.timelines.forEachIndexed { i, ref ->
-                                    FilterChip(
-                                        selected = i == spriteSel,
-                                        // 导出中不许切：切精灵会触发重量级的 evaluateAll 抢 CPU，
-                                        // 而且会把导出脚下的 frames 换掉
-                                        onClick = { spriteSel = i; playing = false },
-                                        enabled = !busy,
-                                        label = { Text("${ref.name} (${ref.frameCount})", fontSize = 12.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = themeColor,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.height(12.dp))
-
                             // 图层管理里关掉的层不画。嵌套子树展开出来的 op 记的是**父槽位号**
-                            // （见 `PamTimeline.expand`），所以关一层就是连它整棵子树一起关。
+                            // 加一条嵌套路径（见 `PamTimeline.DrawOp.subPath`），所以关一层顶层
+                            // 节点就是连它整棵子树一起关，而关一个子节点只关它自己那一支。
                             val visibleOps = remember(frames, frame, hiddenLayers) {
-                                frames.getOrNull(frame).orEmpty().filter { it.layer !in hiddenLayers }
+                                val ops = frames.getOrNull(frame).orEmpty()
+                                // 没关过任何层就别白复制一遍（播放时这行每帧都跑）
+                                if (hiddenLayers.isEmpty()) ops
+                                else ops.filter { !PamTimeline.isHidden(it, hiddenLayers) }
                             }
                             PreviewCanvas(
                                 preview = p,
-                                timelineIndex = spriteSel,
                                 ops = visibleOps,
                             )
 
@@ -874,14 +846,13 @@ fun PamPreviewScreen(onBack: () -> Unit) {
                                     fontWeight = FontWeight.Medium
                                 )
                                 Spacer(Modifier.width(12.dp))
-                                // 帧率只对"当前这条时间线"有意义，写出来免得用户以为是全局的
                                 Text(
                                     "${"%.0f".format(rate)} fps",
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Spacer(Modifier.weight(1f))
-                                // 一条标签都没有的时间线（实测 565 个 PAM 里只有 1 个）不必给入口，
+                                // 一条标签都没有的 PAM（实测 565 个里只有 1 个）不必给入口，
                                 // 那时 labels() 依然会给一个 label=null 的整段，光看 isNotEmpty 是骗人的
                                 if (labelSpans.any { it.label != null }) {
                                     LabelMenu(
@@ -898,6 +869,9 @@ fun PamPreviewScreen(onBack: () -> Unit) {
                                 }
                             }
 
+                            // 帧进度条：拖它就停播、落到那一帧。用户 2026-10-11 试过删掉，
+                            // 随后要求补回来 —— 没有它就只能靠播/停和标签跳转看某一帧，
+                            // 上千帧的动画根本停不到想看的地方。**别再删。**
                             if (frames.size > 1) {
                                 Slider(
                                     value = frame.toFloat(),
@@ -915,8 +889,15 @@ fun PamPreviewScreen(onBack: () -> Unit) {
 
                             // 图层管理的入口放在播放卡里（开关图层要一边看画面一边点，
                             // 弹窗盖住画布也没关系，因为弹窗外的画布还在实时重绘）。
-                            // 只有一层（实测中位数就是 1）就没有可管理的东西，不给入口。
-                            if (layerRefs.size > 1) {
+                            // 只有一行就没有可管理的东西，不给入口。
+                            if (layerGroups.size > 1) {
+                                // 数**用户勾掉的行**。被别行带下去的行不算：它们自己那个勾还画着
+                                // （没有置灰这一档了，见 `LayerGroup.isUnchecked`），数进来就跟画面上的勾对不上。
+                                // 行数最坏两百出头，但这里会和播放中的帧号一起重组，
+                                // 所以按（行，隐藏集）记住，别每帧重数。
+                                val hiddenCount = remember(layerGroups, hiddenLayers) {
+                                    layerGroups.count { it.isUnchecked(hiddenLayers) }
+                                }
                                 Spacer(Modifier.height(4.dp))
                                 OutlinedButton(
                                     onClick = { showLayers = true },
@@ -931,8 +912,8 @@ fun PamPreviewScreen(onBack: () -> Unit) {
                                     Text("图层管理", fontSize = 13.sp)
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        if (hiddenLayers.isEmpty()) "${layerRefs.size} 层"
-                                        else "已隐藏 ${hiddenLayers.size} / ${layerRefs.size} 层",
+                                        if (hiddenCount == 0) "${layerGroups.size} 层"
+                                        else "已关掉 $hiddenCount / ${layerGroups.size} 层",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -956,7 +937,7 @@ fun PamPreviewScreen(onBack: () -> Unit) {
                     SectionHeader(
                         icon = Icons.Default.Save,
                         title = "导出 GIF",
-                        subtitle = "按当前时间线与当前隐藏图层导出，产物写在 PAM 源文件旁边"
+                        subtitle = "按当前隐藏图层导出，产物写在 PAM 源文件旁边"
                     )
                 }
                 item {
@@ -1128,11 +1109,11 @@ fun PamPreviewScreen(onBack: () -> Unit) {
 
     if (showLayers) {
         LayerDialog(
-            layers = layerRefs,
+            groups = layerGroups,
             hidden = hiddenLayers,
             themeColor = themeColor,
-            onToggle = { idx -> setLayerHidden(idx, idx !in hiddenLayers) },
-            onSetHidden = { next -> setHiddenSet(next) },
+            onToggle = { keys, hide -> toggleLayers(keys, hide) },
+            onSetHidden = { next -> hiddenLayers = next },
             onDismiss = { showLayers = false },
         )
     }
@@ -1156,7 +1137,9 @@ fun PamPreviewScreen(onBack: () -> Unit) {
             HelpSection(
                 title = "功能介绍",
                 body = "把 PAM 动画在屏幕上播出来。改完 PAM 转成 JSON、改好再转回去之后，" +
-                        "可以用这里确认改动是否如愿，不必解包进游戏。"
+                        "可以用这里确认改动是否如愿，不必解包进游戏。\n" +
+                        "播的是**主时间线**：文件里 sprite 表那几条是它用 `append` 嵌套引用的零件" +
+                        "（Flash 符号库的元件），单独播没有意义，所以不给选择。"
             )
             HelpSection(
                 title = "配置方法",
@@ -1175,11 +1158,14 @@ fun PamPreviewScreen(onBack: () -> Unit) {
             HelpSection(
                 title = "图层",
                 body = "图层数超过 1 时，播放卡底部会出现「图层管理」按钮，" +
-                        "勾掉某一层就不画它，方便看清被挡住的部分。"
+                        "勾掉某一层就不画它，方便看清被挡住的部分。\n" +
+                        "同一个元件在动画里会被反复挂上取下，列表按名字合成一行，勾一次整行生效。\n" +
+                        "关掉一个容器（嵌套的子时间线）时，它底下的行也跟着不画，但那些行的勾不变 ——" +
+                        "每一行都能单独勾。"
             )
             HelpSection(
                 title = "导出 GIF",
-                body = "把当前这条时间线导成 GIF 动图，画面与预览所见一致（含当前隐藏的图层）。\n" +
+                body = "把主时间线导成 GIF 动图，画面与预览所见一致（含当前隐藏的图层）。\n" +
                         "• 范围：选「全部」或某个标签段。整条时间线可能上千帧，按标签切开后一段通常很短。\n" +
                         "• 固定全帧导出，不做抽帧 —— 帧数与播放完全一致。\n" +
                         "• 最长边决定画幅大小（同取景框 = 不缩放）。文件写在 PAM 源文件旁边，重名会自动加 `~`。\n" +
@@ -1191,14 +1177,9 @@ fun PamPreviewScreen(onBack: () -> Unit) {
     }
 }
 
-/** 取一条时间线的帧率：精灵自报的优先，退回 PAM 的全局帧率。 */
-private fun rateOf(preview: PamPreviewRunner.Preview, sel: Int): Double {
-    val ref = preview.timelines.getOrNull(sel) ?: return preview.pam.frameRate.toDouble()
-    val sprite = if (ref.index == PamTimeline.MAIN_SPRITE) {
-        preview.pam.mainSprite
-    } else {
-        preview.pam.sprite.getOrNull(ref.index)
-    }
+/** 主时间线的帧率：精灵自报的优先，退回 PAM 的全局帧率。 */
+private fun rateOf(preview: PamPreviewRunner.Preview): Double {
+    val sprite = preview.pam.mainSprite
     val r = sprite?.frameRate ?: 0.0
     return if (r > 0.0) r else preview.pam.frameRate.toDouble()
 }
@@ -1215,11 +1196,10 @@ private fun rateOf(preview: PamPreviewRunner.Preview, sel: Int): Double {
 @Composable
 private fun PreviewCanvas(
     preview: PamPreviewRunner.Preview,
-    timelineIndex: Int,
     ops: List<PamTimeline.DrawOp>,
 ) {
-    val view = remember(preview, timelineIndex) {
-        PreviewTransform.paddedView(preview.bounds.getOrNull(timelineIndex))
+    val view = remember(preview) {
+        PreviewTransform.paddedView(preview.bounds)
     }
     val viewW = view?.width?.takeIf { it > 0.0 } ?: FALLBACK_CANVAS
     val viewH = view?.height?.takeIf { it > 0.0 } ?: FALLBACK_CANVAS
@@ -1246,7 +1226,7 @@ private fun PreviewCanvas(
  *
  * **只留菜单、不留色块条**：色块条的宽度分配在只有一两个标签时毫无信息量（就一条铺满整行），
  * 在几十个标签（实测最长的一条时间线有 65 个）时又要横向滑半天才找得到目标。
- * 标签本质是**跳转入口**，不是时间刻度尺 —— 刻度尺旁边已经有滑块了。
+ * 标签本质是**跳转入口**，不是时间刻度尺 —— 刻度尺旁边已经有帧进度条（`Slider`）了。
  * 每段占的帧号范围在菜单里写出来，不影响跳转的精度。
  */
 @Composable
@@ -1382,56 +1362,79 @@ private fun formatSize(bytes: Long): String {
 // ---- 图层管理弹窗 ----
 
 /**
- * 图层管理弹窗：一条时间线上出现过的所有绘制槽位，勾掉就不画，顶上带搜索框。
+ * 图层管理弹窗：一条时间线上的**图层行**，勾掉就不画，顶上带搜索框。
  *
- * 做成**弹窗**而不是内嵌卡片，是因为实测最多的一条时间线有 273 层
- * （`BACKGROUND_EIGHTIES_..._TOP.PAM`），内嵌的话这一块能撑满十几屏，
- * 把下面的帮助区挤到看不见；弹窗能有自己的固定高度和滚动。
+ * 做成**弹窗**而不是内嵌卡片，是因为实测最多的一条时间线有 202 行
+ * （合并前 273 层），内嵌的话这一块能撑满十几屏，把下面的帮助区挤到看不见；
+ * 弹窗能有自己的固定高度和滚动。
  *
- * 搜索匹配**名字子串（不分大小写）或序号前缀** —— 名字是资源名（`akee_52x24` 这种），
- * 又长又不像人话，光靠眼睛在几百行里找某一层很痛苦，序号能直接搜。
+ * **一行 = 一个名字**（[PamTimeline.layerGroups]），不是一层结构。数据摆在那里：
+ * 同一个元件在动画里被反复挂上取下，`AKEE` 主时间线摊平是 359 个节点，按名字合并只剩
+ * 38 行；不合并的话同名不同帧的东西会重出十几行，勾哪行都只关掉一次出现，看着就是
+ * "点了没反应"。合并后最坏 202 行（`VINE_PYRE`），比换代之前的 273 还少，所以列表
+ * 仍是**非懒加载的 `Column`**（理由见下）。
  *
- * 图层号就是**槽位下标**（实测 144274 条 append 里槽位号一次都没被复用成别的东西，
- * 所以一个下标在整条时间线里是恒定身份）。嵌套 sprite 展开出来的 op 记的是父槽位号，
- * 勾掉一层等于连整棵子树一起关 —— 详见 `PamTimeline.LayerRef`。
+ * 搜索匹配**名字子串（不分大小写）或路径前缀** —— 名字是资源名（`akee_52x24` 这种），
+ * 又长又不像人话，光靠眼睛在几百行里找很痛苦，路径（`3.0` 这种）能直接搜。
+ *
+ * 身份是**顶层槽位号 + 嵌套路径**（[PamTimeline.LayerKey]）：槽位号只在**它自己那一层**
+ * 里唯一，`_custom` 底下的 0 号和别处的 0 号是两回事。勾掉一行 = 把这一行盖住的那些身份
+ * 全加进隐藏集合，于是它下面整棵子树也一起不画（[PamTimeline.isHidden] 的前缀规则）。
+ *
+ * **每一行都能单独勾，没有"置灰、点不动"的档**（用户 2026-10-11 定的）：关掉一个容器时底下的
+ * 行确实也跟着不画，但它们的勾照旧画着，界面不去区分"自己关的"和"被别行带下去的"。
  */
 @Composable
 private fun LayerDialog(
-    layers: List<PamTimeline.LayerRef>,
-    hidden: Set<Int>,
+    groups: List<PamTimeline.LayerGroup>,
+    hidden: Set<PamTimeline.LayerKey>,
     themeColor: Color,
-    onToggle: (Int) -> Unit,
+    /** 勾/去勾一行：这一行盖住的身份 + 要不要藏起来。 */
+    onToggle: (List<PamTimeline.LayerKey>, Boolean) -> Unit,
     /** 整个隐藏集合的新值（三个批量按钮在弹窗里算好再交出来，见下）。 */
-    onSetHidden: (Set<Int>) -> Unit,
+    onSetHidden: (Set<PamTimeline.LayerKey>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    val shown = remember(layers, query) {
+    val shown = remember(groups, query) {
         val q = query.trim()
-        if (q.isEmpty()) layers
-        else layers.filter {
-            it.name.contains(q, ignoreCase = true) || it.index.toString().startsWith(q)
+        if (q.isEmpty()) {
+            groups
+        } else {
+            groups.filter { group ->
+                group.name.contains(q, ignoreCase = true) ||
+                    // 路径与槽位号都从每个节点上算：合并之后一行可能横跨好几个顶层槽位
+                    group.layers.any {
+                        PamTimeline.layerPath(it).startsWith(q) || it.index.toString() == q
+                    }
+            }
         }
     }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
     /**
-     * 三个批量按钮**只作用于搜索出来的那些层**（用户 2026-09-27 定的）——
+     * 三个批量按钮**只作用于搜索出来的那些行**（用户 2026-09-27 定的）——
      * 搜出 3 条再点「全不选」，藏掉的只有那 3 条，否则搜索就白搜了。
      *
      * 集合运算本身在 [applyLayerBatch]（纯函数、有单测），这里只负责把搜索结果交进去。
      */
-    val shownIndices = shown.map { it.index }.toSet()
+    val shownKeys = shown.flatMap { it.keys }.toSet()
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("图层管理", fontSize = 18.sp) },
         text = {
             Column {
+                Text(
+                    "同一个元件会被反复挂上取下，这里按名字合成一行；勾掉即不画。",
+                    fontSize = 11.sp,
+                    color = muted,
+                )
+                Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("搜名字或序号", fontSize = 13.sp) },
+                    placeholder = { Text("搜名字或路径（如 3.0）", fontSize = 13.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     leadingIcon = {
@@ -1442,19 +1445,19 @@ private fun LayerDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(
                         onClick = {
-                            onSetHidden(applyLayerBatch(hidden, shownIndices, LayerBatch.Show))
+                            onSetHidden(applyLayerBatch(hidden, shownKeys, LayerBatch.Show))
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) { Text("全选", fontSize = 13.sp) }
                     TextButton(
                         onClick = {
-                            onSetHidden(applyLayerBatch(hidden, shownIndices, LayerBatch.Hide))
+                            onSetHidden(applyLayerBatch(hidden, shownKeys, LayerBatch.Hide))
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) { Text("全不选", fontSize = 13.sp) }
                     TextButton(
                         onClick = {
-                            onSetHidden(applyLayerBatch(hidden, shownIndices, LayerBatch.Invert))
+                            onSetHidden(applyLayerBatch(hidden, shownKeys, LayerBatch.Invert))
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) { Text("反选", fontSize = 13.sp) }
@@ -1465,7 +1468,7 @@ private fun LayerDialog(
                     }
                 }
                 // 普通 Column + 滚动，不用 LazyColumn：弹窗内容槽本身已在滚动容器里，
-                // 再嵌一个同向懒列表要跟它抢测量约束，不值得。层数上限实测 273，铺得开。
+                // 再嵌一个同向懒列表要跟它抢测量约束，不值得。行数上限实测 202，铺得开。
                 Column(
                     modifier = Modifier
                         .heightIn(max = 360.dp)
@@ -1474,25 +1477,24 @@ private fun LayerDialog(
                     if (shown.isEmpty()) {
                         Text("没有匹配的图层", fontSize = 13.sp, color = muted)
                     }
-                    shown.forEach { layer ->
+                    shown.forEach { group ->
+                        val keys = group.keys
+                        // 每一行都只看自己那个勾（用户 2026-10-11 定的）：关掉一个容器时底下的行
+                        // 也确实不画，但那几行的勾照旧 —— 没有"置灰、点不动"这一档，
+                        // 每一行都能单独勾。判断只看 `isUnchecked`，见它的说明。
+                        val off = group.isUnchecked(hidden)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onToggle(layer.index) },
+                                .clickable { onToggle(keys, !off) },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Checkbox(
-                                checked = layer.index !in hidden,
-                                onCheckedChange = { onToggle(layer.index) }
+                                checked = !off,
+                                onCheckedChange = { onToggle(keys, !off) }
                             )
                             Text(
-                                "${layer.index}",
-                                fontSize = 12.sp,
-                                color = muted,
-                                modifier = Modifier.width(30.dp)
-                            )
-                            Text(
-                                layer.name,
+                                group.name,
                                 fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1500,7 +1502,13 @@ private fun LayerDialog(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                "${layer.firstFrame}..${layer.lastFrame}",
+                                // 合并进来的节点数 + 这一行出现的帧范围（嵌套节点取父节点的，
+                                // 是个上界）。只出现一次的就不用写个数了。
+                                if (group.layers.size > 1) {
+                                    "x${group.layers.size} ${group.firstFrame}..${group.lastFrame}"
+                                } else {
+                                    "${group.firstFrame}..${group.lastFrame}"
+                                },
                                 fontSize = 11.sp,
                                 color = muted
                             )

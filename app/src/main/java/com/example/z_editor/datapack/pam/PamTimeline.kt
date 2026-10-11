@@ -13,6 +13,25 @@ object PamTimeline {
     /** 嵌套精灵的展开深度上限，防数据损坏导致的无限递归。 */
     private const val MAX_NEST_DEPTH = 8
 
+    /**
+     * [subPathOf] 每层嵌套占的位数。
+     *
+     * 16 位装一个槽位号：实测 570 个真样本里最大的槽位号是 3934（`TANGLEKELP`），
+     * 留了十六倍余量；一个 Long 正好装 [MAX_PATH_DEPTH] 层。
+     */
+    private const val PATH_BITS = 16
+
+    private const val PATH_MASK = 0xFFFFL
+
+    /**
+     * 嵌套路径能表达的层数（[DrawOp.subPath] 的位数决定的）。
+     *
+     * 实测最深正好到第 4 层 —— 570 个样本里只有 3 个精灵嵌到这一层，第 5 层一个都没有。
+     * 更深的层在 [expand] 里被左移丢掉，丢的是**最内层**，于是那些 op 归到它们第 4 层的
+     * 祖先上；[layers] 的树用同一条规则截断，所以两边看到的节点集合是一致的。
+     */
+    const val MAX_PATH_DEPTH = 4
+
     /** 未染色的 tint，即"原色"。 */
     private const val NO_TINT = 0xFFFFFF
 
@@ -44,19 +63,40 @@ object PamTimeline {
          * 嵌套精灵展开出来的 op 记的是**父槽位**，不是子精灵自己的槽位（见 [expand]）：
          * 界面上关掉一个图层要连它整棵子树一起关，否则关了个寂寞。
          *
-         * 界面按它过滤显隐（见 `PamPreviewScreen` 的图层面板）。
+         * 界面按它和 [subPath] 一起过滤显隐（见 `PamPreviewScreen` 的图层面板）。
          */
         val layer: Int = 0,
+        /**
+         * 这层在**顶层槽位之下**的嵌套路径：从外往内每层一个槽位号，外面的在低位、每层 16 位。
+         *
+         * 为什么要它：[layer] 只记到顶层，于是 `_custom` 这类"装扮/部件容器"底下的几个子元件
+         * 会挤成同一个身份 —— 界面上关掉 `_custom` 就是连整棵子树一起关，可游戏里是能单独
+         * 只添一个装扮的。有了这条链，每个子元件才有自己的身份。
+         *
+         * 每层存 `槽位号 + 1`，**加一是为了让 0 当链尾**：否则"没有子层"和"子层号是 0"
+         * 撞在一起，分不出链有多长。顶层槽位自己画图时整条链就是 0。
+         *
+         * 装不下的更深层在 [expand] 里被左移丢掉，见 [MAX_PATH_DEPTH]。
+         */
+        val subPath: Long = 0L,
     )
 
-    /** 可预览的一条时间线，供界面列出来让用户选。 */
+    /**
+     * 一个图层开关的身份：顶层槽位号 + 它下面的嵌套路径（见 [DrawOp.subPath]）。
+     *
+     * 界面上的隐藏集合装的就是它。`layer` 单独放着而不是并进 [subPath]：两者宽度不同，
+     * 硬塞进一个 Long 还得再算一次偏移，不如让 `layer` 保持 [DrawOp.layer] 的原样。
+     */
+    data class LayerKey(val layer: Int, val subPath: Long = 0L)
+
+    /** 一条时间线的引用：下标（主时间线是 [MAIN_SPRITE]）、名字、帧数。 */
     data class SpriteRef(val index: Int, val name: String, val frameCount: Int)
 
     /** 图层直接画一张图，还是嵌套一条子时间线（后者关掉时会连整棵子树一起关）。 */
     enum class LayerKind { Image, Sprite }
 
     /**
-     * 一条时间线上出现过的**图层**（= 槽位），供界面列出来勾选显隐。
+     * 一条时间线上出现过的**图层树**上的一个节点（= 一个槽位），供界面列出来勾选显隐。
      *
      * 取的是整条时间线的**并集**而不是当前帧的：槽位随帧 append / remove，
      * 只看当前帧的话列表会在播放时不停抖动，也没法提前关掉一个还没出现的图层。
@@ -64,15 +104,169 @@ object PamTimeline {
      * `index` 就是槽位下标，同时**也是绘制序**（小的在下面）。
      * 实测 144274 个槽位里，同一个 index 换过内容的有 **0 处** —— 所以一个 index
      * 自始至终是同一个东西，[name] 取首次出现时的名字即可，不存在"中途改名"。
+     *
+     * 但它**只在自己那一层里**唯一：子精灵的槽位号各算各的，`_custom` 底下的 0 号
+     * 和别处的 0 号不是一回事。所以节点的身份是 `(rootIndex, subPath)` 这个整体，
+     * 见 [key]。
      */
     data class LayerRef(
         val index: Int,
         val name: String,
         val kind: LayerKind,
-        /** 该槽位存活的帧范围，含两端。 */
+        /** 该槽位存活的帧范围，含两端。嵌套节点取的是**父节点的范围** —— 见 [layers]。 */
         val firstFrame: Int,
         val lastFrame: Int,
-    )
+        /** 嵌套路径，同 [DrawOp.subPath]；顶层节点为 0。 */
+        val subPath: Long = 0L,
+        /** 嵌套深度：顶层是 0，它的直接子节点是 1，最深 [MAX_PATH_DEPTH]。 */
+        val depth: Int = 0,
+        /**
+         * 这个节点挂在哪个**顶层**槽位上。顶层节点自己就是 [index]。
+         *
+         * 界面上比的是它而不是 [index]：op 身上记的 [DrawOp.layer] 是顶层槽位号（见 [expand]），
+         * 拿子节点自己的号去比会永远对不上 —— 界面上勾了没反应就是这么来的。
+         */
+        val rootIndex: Int = index,
+    ) {
+        /** 这个节点在隐藏集合里的身份。 */
+        val key: LayerKey get() = LayerKey(rootIndex, subPath)
+    }
+
+    /**
+     * [op] 是不是不该画 —— 隐藏集合里有一条盖住了它。两种盖法：
+     *
+     *  * 关掉**顶层**节点（`subPath == 0`）→ 它整棵子树都不画。与从前
+     *    `it.layer !in hidden` 完全等价，那时只有顶层可关。
+     *  * 关掉一个**嵌套**节点 → 只有它自己那一支不画，它的兄弟照画。这正是 `_custom`
+     *    底下两个装扮能分开的原因。
+     *
+     * `layer` 要求**相等**而不是前缀：两个顶层槽位底下的子路径是两套独立编号，
+     * 拿 0 号子层去盖另一棵树上的 0 号是错的。
+     *
+     * 隐藏集合通常就几项，这里直接线性扫；`any` 的第一个条件先比 `layer`，绝大多数
+     * 不相干的项一步就出局。
+     */
+    fun isHidden(op: DrawOp, hidden: Set<LayerKey>): Boolean =
+        isHidden(op.layer, op.subPath, hidden)
+
+    /**
+     * 同 [isHidden] 的裸参数版。
+     *
+     * 传进来的 `layer` 必须是**顶层**槽位号：op 身上记的是顶层槽位号，拿子节点自己的号去比
+     * 会永远对不上（子节点判出来"没被盖住"，界面上就是勾了没反应）。嵌套节点要用
+     * [LayerRef.rootIndex]，别用 [LayerRef.index]。
+     */
+    fun isHidden(layer: Int, subPath: Long, hidden: Set<LayerKey>): Boolean {
+        if (hidden.isEmpty()) return false
+        for (key in hidden) {
+            if (key.layer == layer && (subPath and pathMask(key.subPath)) == key.subPath) return true
+        }
+        return false
+    }
+
+    /**
+     * [subPath] 链上第 [level] 层（1 起）的槽位号。界面把节点显示成 `3.0` 这种路径时用它，
+     * 光看 [LayerRef.index] 分不清是哪个顶层槽位底下的 0 号。
+     */
+    fun subIndexAt(subPath: Long, level: Int): Int =
+        (((subPath ushr (PATH_BITS * (level - 1))) and PATH_MASK).toInt() - 1)
+
+    /**
+     * 界面上的**一行**：名字一样的节点合成一层勾选（见 [layerGroups]）。
+     *
+     * 合并的理由是数据 —— 一条时间线里同一个元件会被反复挂上取下：`AKEE` 主时间线摊平出
+     * 359 个节点，按名字合并只剩 38 行，其中 `akee_37x63` 一个名字占了 15 个节点、
+     * 首帧分别是 0/107/118/149……（每次重挂就是一条新记录）。不合并的话用户看到的是十几行
+     * 同名、帧范围不同的东西，勾哪一行都只关掉其中一次出现，画面上等于"点了没反应"。
+     *
+     * 名字取的是资源名（见 [layers] 的说明），而 sprite 表就是 Flash 的符号库、按名字索引，
+     * 所以同名即同物。**装扮不受影响**：`custom_01` 与 `custom_02` 名字不同，仍是两行。
+     */
+    data class LayerGroup(
+        val name: String,
+        /** 这一行盖住的节点，按绘制序。 */
+        val layers: List<LayerRef>,
+    ) {
+        /** 勾这一行要改的隐藏身份。 */
+        val keys: List<LayerKey> get() = layers.map { it.key }
+
+        /** 这一行最早/最晚出现的帧（并集；嵌套节点取父节点的范围，是个上界）。 */
+        val firstFrame: Int get() = layers.minOf { it.firstFrame }
+        val lastFrame: Int get() = layers.maxOf { it.lastFrame }
+
+        /**
+         * 用户勾掉过这一行没有。
+         *
+         * **只认用户自己的动作**，不含"被别的行带下去"：关掉一个容器时，它底下的行也确实
+         * 不画了，但那几行的勾**照旧画着**（用户 2026-10-11 定的 —— 手动逐项取消与直接关
+         * 顶层在他的用法里效果相同，界面上就不必再区分这两种状态，也就没有"置灰、点不动"
+         * 的行，每一行都能单独勾）。所以勾选框状态与 [layerGroups] 统计都只看这一个谓词。
+         */
+        fun isUnchecked(hidden: Set<LayerKey>): Boolean = keys.any { it in hidden }
+    }
+
+    /**
+     * 把 [layers] 按名字合成界面上要列的行，行序＝该名字在绘制序里**首次**出现的位置。
+     *
+     * 名字空掉的节点**各自成行**：没有共同的名字就没有"同一层"的依据。这种情况在真样本里
+     * 没见到（[layerName] 会退回"图片 <下标>"），但图片名以竖线开头时 `substringBefore`
+     * 就会给出空串，那时把一堆不相干的节点并成一行才是更坏的结果。
+     *
+     * 复杂度 O(节点数)：合并后实测最坏 202 行（`VINE_PYRE`），而摊平前最坏 18691 个节点，
+     * 所以界面那份"非懒加载的 Column 铺得开"的判断，靠的是这一步。
+     */
+    fun layerGroups(layers: List<LayerRef>): List<LayerGroup> {
+        val buckets = ArrayList<MutableList<LayerRef>>(layers.size)
+        val byName = HashMap<String, MutableList<LayerRef>>(layers.size * 2)
+        for (layer in layers) {
+            val bucket = if (layer.name.isBlank()) {
+                null
+            } else {
+                byName.getOrPut(layer.name) {
+                    // 新名字：开一个桶，同时它现在就占了行序里的一个位置
+                    ArrayList<LayerRef>(4).also { buckets += it }
+                }
+            }
+            if (bucket == null) buckets += arrayListOf(layer) else bucket += layer
+        }
+        return buckets.map { LayerGroup(it.first().name, it) }
+    }
+
+    /**
+     * 节点在界面上的路径标签：顶层是 `3`，它底下的子节点是 `3.0`、`3.0.2`……
+     *
+     * 从 [LayerRef.rootIndex] 起算而不是从 [LayerRef.index]：子节点的号只在它自己那层里
+     * 唯一，`_custom` 底下的 0 号和别处的 0 号是两回事，铺平在一列里会以为是同一个。
+     * 界面也拿它当搜索的匹配项，所以照着画面上的字能直接搜。
+     */
+    fun layerPath(layer: LayerRef): String {
+        if (layer.depth <= 0) return layer.index.toString()
+        val sb = StringBuilder(layer.rootIndex.toString())
+        for (level in 1..layer.depth) sb.append('.').append(subIndexAt(layer.subPath, level))
+        return sb.toString()
+    }
+
+    /** 把槽位号打成链上的一层。**加一**，让 0 永远表示"链到此为止"。 */
+    private fun subPathOf(index: Int): Long =
+        (index + 1).coerceIn(1, PATH_MASK.toInt()).toLong()
+
+    /**
+     * [prefix] 这条链占多少位就取多少位的掩码。每层 16 位、从低位往上，
+     * 碰到第一个 0 组就停 —— 打包时加了 1，所以 0 只可能出现在链尾。
+     *
+     * 满 4 层时掩码是全 1：那说明这条链可能本来就还有更深的层被截断了，
+     * 按"整棵子树"处理正好是 [MAX_PATH_DEPTH] 想要的语义。
+     */
+    private fun pathMask(prefix: Long): Long {
+        var x = prefix
+        var bits = 0
+        while (x != 0L && bits < 64) {
+            bits += PATH_BITS
+            x = x ushr PATH_BITS
+        }
+        // bits 到 64 时 `1L shl 64` 会绕回 shl 0，得单独挡一下
+        return if (bits >= 64) -1L else (1L shl bits) - 1L
+    }
 
     /**
      * 一段帧标签：从某个带 label 的帧起，到下一个带 label 的帧的**前一帧**。
@@ -192,11 +386,30 @@ object PamTimeline {
         var additive: Boolean = false,
     )
 
+    /** 一个槽位在整条时间线上的并集信息，[liveSlots] 的产物。 */
+    private class SlotInfo(
+        val index: Int,
+        val name: String,
+        val kind: LayerKind,
+        /** 是嵌套 sprite 时子精灵的下标；图片槽为 null。 */
+        val sprite: Int?,
+        val firstFrame: Int,
+        val lastFrame: Int,
+    )
+
+    /** 图层树上的一层：一个槽位 + 它下面展开出来的子节点。 */
+    private class TreeNode(
+        val index: Int,
+        val name: String,
+        val kind: LayerKind,
+        val children: List<TreeNode>,
+    )
+
     /**
-     * 全部可预览的时间线：**main sprite 排第一**，其后才是 `PamInfo.sprite` 各条（没有 main 就不列）。
+     * 全部时间线：**main sprite 排第一**，其后才是 `PamInfo.sprite` 各条（没有 main 就不列）。
      *
-     * 主时间线是绝大多数 PAM 唯一想看的那条（精灵表里那几条通常是它引用的零件，
-     * 单独播出来没有意义），排第一才能让它成为默认选中项 —— 界面上的 `spriteSel` 初值是 0。
+     * 预览**只播主时间线**（见 [mainTimeline]），所以界面不再用这份列表挑候选；留着是给
+     * 语料测试和诊断用的（"这份文件里到底有几条"）。
      */
     fun sprites(pam: PamInfo): List<SpriteRef> {
         val out = ArrayList<SpriteRef>()
@@ -209,25 +422,149 @@ object PamTimeline {
         return out
     }
 
+    /**
+     * 主时间线；这份 PAM 没有主精灵时为 null。
+     *
+     * 主时间线才是"那条动画"，`PamInfo.sprite` 里其余条目是它用 `append` 嵌套进去的
+     * **Flash 符号库零件**（零件不全是单帧素材，但单独播一个零件没有意义），所以预览
+     * 只播这一条（用户 2026-10-11 定的）。实测 565 份样本**全都有**主时间线。
+     *
+     * 名字沿用 [sprites] 的退回规则（`PamSprite.name`，空则"主时间线"）。
+     */
+    fun mainTimeline(pam: PamInfo): SpriteRef? =
+        sprites(pam).firstOrNull { it.index == MAIN_SPRITE }
+
     fun frameCount(pam: PamInfo, spriteIndex: Int): Int =
         spriteAt(pam, spriteIndex)?.frame?.size ?: 0
 
     /**
-     * 这条时间线上出现过哪些图层，按槽位下标升序（= 绘制序，小的在下面）。
+     * 这条时间线的**图层树**，深度优先摊平成一维：父节点在前、子节点紧随、兄弟按下标升序。
+     * 这个顺序**就是绘制序**（[replay] 也是按顶层槽位升序逐棵子树展开的），所以界面直接
+     * 顺序列出来即可，不必再排。
      *
-     * 只走一遍帧、每帧快照一次还活着的槽位，所以比 [bounds] 那种逐帧重放的便宜得多。
+     * 顶层只走一遍帧、每帧快照一次还活着的槽位（比 [bounds] 那种逐帧重放的便宜得多）；
+     * 顶层之下的层不在"这条时间线的帧"里，得顺着 sprite 引用往下走，见 [subTree]。
      *
      * 名字的来源：`PamAdd.name` 看着最合适，但**实测 144274 条 append 里 0 条非空**，
      * 所以只能退回资源自己的名字 —— 图片取 `akee_52x24|IMAGE_PLANT_AKEE_...` 竖线前的
      * 那半段，嵌套精灵取 `PamSprite.name`。都不是给人看的名字，但足以区分。
+     *
+     * **嵌套节点的帧范围取父节点的**：子精灵的帧号是它自己那条时间线上的编号（父级每推一帧
+     * 才推进 `(elapsed × timescale + preload) % 帧数` 一格），换算回本时间线的帧号要逐帧模拟，
+     * 而这一栏只是个提示。写父节点的范围是**上界**，不会漏报它什么时候在。
      */
     fun layers(pam: PamInfo, spriteIndex: Int): List<LayerRef> {
         val sprite = spriteAt(pam, spriteIndex) ?: return emptyList()
+        val out = ArrayList<LayerRef>()
+        // 同一份精灵被挂到多个槽位是常态（244 个真样本里 172 个有这种多实例），
+        // 不记忆化就会指数展开
+        val memo = HashMap<Long, List<TreeNode>>()
+        for (root in liveSlots(pam, sprite)) {
+            out += LayerRef(
+                index = root.index,
+                name = root.name,
+                kind = root.kind,
+                firstFrame = root.firstFrame,
+                lastFrame = root.lastFrame,
+                // rootIndex 走默认值，顶层节点的它就是自己
+            )
+            if (root.sprite != null) {
+                appendSubtree(
+                    nodes = subTree(pam, root.sprite, 1, memo, HashSet()),
+                    parentSubPath = 0L,
+                    depth = 1,
+                    rootIndex = root.index,
+                    firstFrame = root.firstFrame,
+                    lastFrame = root.lastFrame,
+                    out = out,
+                )
+            }
+        }
+        return out
+    }
+
+    /**
+     * 把一棵子树按绘制序摊平进 [out]，顺带算每个节点的 [LayerRef.subPath]。
+     *
+     * `parentSubPath` 的低位是外层，所以子节点就是"父的链 + 自己这一层" —— 自己这层
+     * 左移到父链之上，规则与 [expand] 里那一步**必须一致**，否则界面列出来的节点和
+     * op 身上的身份对不上，勾了没反应。
+     */
+    private fun appendSubtree(
+        nodes: List<TreeNode>,
+        parentSubPath: Long,
+        depth: Int,
+        rootIndex: Int,
+        firstFrame: Int,
+        lastFrame: Int,
+        out: MutableList<LayerRef>,
+    ) {
+        if (depth > MAX_PATH_DEPTH) return
+        for (node in nodes) {
+            val subPath = parentSubPath or (subPathOf(node.index) shl (PATH_BITS * (depth - 1)))
+            out += LayerRef(
+                index = node.index,
+                name = node.name,
+                kind = node.kind,
+                firstFrame = firstFrame,
+                lastFrame = lastFrame,
+                subPath = subPath,
+                depth = depth,
+                rootIndex = rootIndex,
+            )
+            appendSubtree(node.children, subPath, depth + 1, rootIndex, firstFrame, lastFrame, out)
+        }
+    }
+
+    /**
+     * [spriteIndex] 这个精灵的**直接**子节点（并集语义，与顶层同一套规则），各自带上子树。
+     *
+     * @param depth 这些节点所在的深度（顶层槽位的子节点是 1）
+     * @param memo 按 `(精灵下标, 深度)` 记忆化。深度也得进键：同一份精灵挂在不同深度上时，
+     *   深的那份会被 [MAX_PATH_DEPTH] 截断，缓存混用会把截断的结果发到浅的那处
+     * @param visiting 环保护。真样本里没有环（精灵表是 Flash 符号库），但"数据坏了不要挂死"
+     *   是这层的底线
+     */
+    private fun subTree(
+        pam: PamInfo,
+        spriteIndex: Int,
+        depth: Int,
+        memo: MutableMap<Long, List<TreeNode>>,
+        visiting: MutableSet<Int>,
+    ): List<TreeNode> {
+        if (depth > MAX_PATH_DEPTH) return emptyList()
+        val key = (spriteIndex.toLong() shl 4) or depth.toLong()
+        memo[key]?.let { return it }
+        val sprite = pam.sprite.getOrNull(spriteIndex) ?: return emptyList()
+        if (!visiting.add(spriteIndex)) return emptyList()
+
+        val out = liveSlots(pam, sprite).map { slot ->
+            TreeNode(
+                index = slot.index,
+                name = slot.name,
+                kind = slot.kind,
+                children = slot.sprite?.let { subTree(pam, it, depth + 1, memo, visiting) } ?: emptyList(),
+            )
+        }
+
+        visiting.remove(spriteIndex)
+        memo[key] = out
+        return out
+    }
+
+    /**
+     * 一条时间线上出现过哪些槽位，按槽位下标升序。取的是整条时间线的**并集**而不是当前帧的，
+     * 见 [LayerRef]。
+     *
+     * 帧范围一并带回：顶层节点要显示它，嵌套节点用不上（取父节点的，见 [layers]）。
+     */
+    private fun liveSlots(pam: PamInfo, sprite: PamSprite): List<SlotInfo> {
         val live = sortedMapOf<Int, Slot>()
         val first = HashMap<Int, Int>()
         val last = HashMap<Int, Int>()
         val names = HashMap<Int, String>()
         val kinds = HashMap<Int, LayerKind>()
+        val resources = HashMap<Int, Int?>()
 
         for (i in sprite.frame.indices) {
             applyFrame(pam, sprite.frame[i], i, live)
@@ -236,16 +573,18 @@ object PamTimeline {
                     first[index] = i
                     names[index] = layerName(pam, slot)
                     kinds[index] = if (slot.sprite != null) LayerKind.Sprite else LayerKind.Image
+                    resources[index] = slot.sprite
                 }
                 last[index] = i
             }
         }
 
         return first.keys.sorted().map { index ->
-            LayerRef(
+            SlotInfo(
                 index = index,
                 name = names[index] ?: "图层 $index",
                 kind = kinds[index] ?: LayerKind.Image,
+                sprite = resources[index],
                 firstFrame = first.getValue(index),
                 lastFrame = last.getValue(index),
             )
@@ -384,8 +723,10 @@ object PamTimeline {
         val last = minOf(frame, sprite.frame.size - 1)
         for (i in 0..last) applyFrame(pam, sprite.frame[i], i, slots)
         // 用 entries 而不是 values：槽位下标要当图层号带下去。
-        // （嵌套精灵自己也会走到这里，此时 index 是它的槽位号，但父级 expand 会把它换成
-        //  父槽位号 —— 见 expand 里的 `layer = layer`。）
+        // （嵌套精灵自己也会走到这里，此时 index 是它自己的槽位号，但父级 expand 会把它换到
+        //  父槽位号上、并把它挪进 subPath —— 见 expand 里那两行。）
+        // 缓存里存的正是**换之前**的这份，所以同一份子精灵被挂到多个槽位时能共用缓存，
+        // 各自在 expand 里重新上链。
         val ops = slots.entries.flatMap { (index, slot) -> expand(pam, slot, frame, depth, index, cache) }
         cache[key] = ops
         return ops
@@ -493,6 +834,7 @@ object PamTimeline {
      *
      * @param layer 该槽位在**顶层**时间线上的下标。嵌套展开时子精灵自己算出来的图层号
      *   会被这里覆盖成父槽位号，这样界面上关一个图层就是关掉它的整棵子树。
+     *   子层自己的号**不丢**，它进了 [DrawOp.subPath]，见那里。
      */
     private fun expand(
         pam: PamInfo,
@@ -527,6 +869,10 @@ object PamTimeline {
                 additive = slot.additive || op.additive,
                 // 子精灵算出来的是它自己的槽位号，这里换成父槽位号
                 layer = layer,
+                // 而它自己的号挪进路径：父链在低位，自己这层顶到父链之上。
+                // 这一步与 `layers` 的 `appendSubtree` 必须同规则，否则两边对不上。
+                // 超过 MAX_PATH_DEPTH 层时左边（最内层）被挤掉，与树的截断一致。
+                subPath = subPathOf(op.layer) or (op.subPath shl PATH_BITS),
             )
         }
     }

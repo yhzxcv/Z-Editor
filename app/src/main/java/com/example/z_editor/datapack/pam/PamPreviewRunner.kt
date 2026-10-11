@@ -47,13 +47,13 @@ object PamPreviewRunner {
         val pam: PamInfo,
         /** `PamInfo.image` 下标 -> 位图。调用方用完必须调 [close]。 */
         val images: Map<Int, Bitmap>,
-        /** 可播的时间线；至少一条。 */
-        val timelines: List<PamTimeline.SpriteRef>,
+        /** 要播的那条时间线 —— **永远是主时间线**（见 `PamTimeline.mainTimeline`）。 */
+        val timeline: PamTimeline.SpriteRef,
         /**
-         * 与 [timelines] **一一对应**的取景框：每条时间线所有帧的绘制范围并集。
-         * 预览照它等比缩放居中，内容才不会被裁掉。个别时间线一帧都画不出东西时为 null。
+         * [timeline] 所有帧的绘制范围并集：预览照它等比缩放居中，内容才不会被裁掉。
+         * 一帧都画不出东西时为 null（那时走 `PreviewTransform` 的兜底正方）。
          */
-        val bounds: List<PamTimeline.Bounds?>,
+        val bounds: PamTimeline.Bounds?,
         val skippedPlaceholders: Int,
         /** 失败明细；**已由 [PamAssets] 截到 20 条**，这里不再截一遍。 */
         val failures: List<String>,
@@ -94,24 +94,22 @@ object PamPreviewRunner {
         }
         val tParse = System.nanoTime()
 
-        val timelines = PamTimeline.sprites(pam)
-        if (timelines.isEmpty()) {
-            return LoadResult.Failed("这份 PAM 里既没有精灵也没有主时间线，没有可播放的内容")
-        }
+        // 预览**只播主时间线**（用户 2026-10-11 定的）：sprite 表里其余条目是 Flash 符号库的
+        // 零件，单独播没有意义，所以载入期只要这一条。实测 565 份样本全都有主时间线，
+        // 没有的那种是残缺导出，与其退回播零件，不如直说。
+        val timeline = PamTimeline.mainTimeline(pam)
+            ?: return LoadResult.Failed("这份 PAM 没有主时间线（只有符号库零件），没有可播放的动画")
 
-        // 取景框要在载入时一次算好：放进合成里每帧重算会直接把播放卡死。
-        // 这正是"载入非常久"的头号开销 —— 从前它是 O(帧数²)，对**每条**时间线都要跑一遍
-        // （预览只显示一条，可取景框得知道所有候选的尺寸才能定缩放）。现已改走
-        // `PamTimeline.replay` 推进式重放，见 `PamTimeline.bounds` 的注释。只管几何、不碰
-        // 图集，所以放在加载图集之前。
-        val bounds = timelines.map {
-            PamTimeline.bounds(pam, it.index, it.index == PamTimeline.MAIN_SPRITE)
-        }
+        // 取景框要在载入时一次算好：放进合成里每帧重算会直接把播放卡死。从前这里对**每条**
+        // 候选时间线都要跑一遍（那是"载入非常久"的头号开销），现在只剩主时间线这一份。
+        // 现已改走 `PamTimeline.replay` 推进式重放，见 `PamTimeline.bounds` 的注释。
+        // 只管几何、不碰图集，所以放在加载图集之前。
+        val bounds = PamTimeline.bounds(pam, timeline.index, includeDeclaredCanvas = true)
         val tBounds = System.nanoTime()
 
         if (!PamAssets.needsAtlas(pam)) {
             return LoadResult.Ok(
-                Preview(pam, emptyMap(), timelines, bounds, 0, emptyList(), "这份 PAM 不含图片，不需要图集"),
+                Preview(pam, emptyMap(), timeline, bounds, 0, emptyList(), "这份 PAM 不含图片，不需要图集"),
             )
         }
 
@@ -130,11 +128,9 @@ object PamPreviewRunner {
         val tPlan = System.nanoTime()
 
         // 限分辨率：部件位图要常驻到预览关掉为止，4096² 图集切出来的几十个部件按原尺寸全留着
-        // 就是几百 MB。取景框用各条时间线里最大的那个 —— 系数必须**全局唯一**，因为 `images`
-        // 是按 image 下标共享的，逐帧/逐时间线各缩一个系数会让同一张图有两个尺寸。
-        val viewW = bounds.filterNotNull().maxOfOrNull { it.width } ?: 0.0
-        val viewH = bounds.filterNotNull().maxOfOrNull { it.height } ?: 0.0
-        val imageScale = PamAssets.previewScale(pam, viewW, viewH)
+        // 就是几百 MB。取景框就是主时间线那一个 —— 系数必须**全局唯一**，因为 `images`
+        // 是按 image 下标共享的，逐帧各缩一个系数会让同一张图有两个尺寸。
+        val imageScale = PamAssets.previewScale(pam, bounds?.width ?: 0.0, bounds?.height ?: 0.0)
 
         // 流式：`PamAssets` 裁好一张就回调一张，这里立刻转成位图，那个 `IntArray` 随即失去引用。
         // 于是"所有部件的**像素**同时活着"那份内存消失（图集本身仍在，见类注释）。
@@ -175,7 +171,7 @@ object PamPreviewRunner {
         Log.i(
             TAG,
             "分阶段耗时（ms）：读+解析 PAM ${ms(t0, tParse)}；算取景框 ${ms(tParse, tBounds)}" +
-                "（${timelines.size} 条时间线）；读 RTON+扫图集 ${ms(tBounds, tPlan)}；" +
+                "（主时间线 ${timeline.frameCount} 帧）；读 RTON+扫图集 ${ms(tBounds, tPlan)}；" +
                 "解图集+裁切建位图 ${ms(tPlan, tAssets)}；合计 ${ms(t0, tAssets)}",
         )
 
@@ -204,7 +200,7 @@ object PamPreviewRunner {
             Preview(
                 pam = pam,
                 images = bitmaps,
-                timelines = timelines,
+                timeline = timeline,
                 bounds = bounds,
                 skippedPlaceholders = assets.skippedPlaceholders,
                 failures = assets.failures,

@@ -107,16 +107,14 @@ object PamGifExporter {
     // ---- 导出 ----
 
     /**
-     * @param timelineIndex 取景框下标（与 `preview.bounds` 对齐；主时间线是那个 `MAIN_SPRITE` 项）
      * @param frames 整条时间线的求值结果（[PamTimeline.evaluateAll] 的产物）
-     * @param hiddenLayers 当前隐藏的图层号集合 —— 导出遵循它，所见即所得
+     * @param hiddenLayers 当前隐藏的图层集合 —— 导出遵循它，所见即所得
      * @param onProgress (遍号 1/2, 本遍已完成帧数, 总帧数)。两遍都会报到，UI 据此画进度
      */
     fun export(
         preview: PamPreviewRunner.Preview,
-        timelineIndex: Int,
         frames: List<List<PamTimeline.DrawOp>>,
-        hiddenLayers: Set<Int>,
+        hiddenLayers: Set<PamTimeline.LayerKey>,
         startFrame: Int,
         endInclusive: Int,
         fps: Double,
@@ -129,7 +127,7 @@ object PamGifExporter {
         if (frames.isEmpty() || start > end) return Result.Failed("没有可导出的帧")
 
         val total = end - start + 1
-        val view = PreviewTransform.paddedView(preview.bounds.getOrNull(timelineIndex))
+        val view = PreviewTransform.paddedView(preview.bounds)
         val (width, height) = exportSize(view, options.longEdge)
         val delay = delayCs(fps)
         val transparent = options.background == Background.TRANSPARENT
@@ -154,7 +152,9 @@ object PamGifExporter {
                 )
                 val ops = frames[i]
                 // filter 新建列表：绝不能原地改 frames 里缓存共享的那份
-                val visible = if (hiddenLayers.isEmpty()) ops else ops.filter { it.layer !in hiddenLayers }
+                val visible =
+                    if (hiddenLayers.isEmpty()) ops
+                    else ops.filter { !PamTimeline.isHidden(it, hiddenLayers) }
                 painter.draw(canvas, visible, width.toFloat(), height.toFloat(), view)
                 bmp.getPixels(pixels, 0, width, 0, 0, width, height)
             }

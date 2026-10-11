@@ -25,10 +25,13 @@ internal enum class LayerBatch {
  * 搜出 3 条再点「全不选」，藏掉的只有那 3 条，否则搜完点一下、结果跟搜了什么无关，
  * 搜索就白搜了。
  *
- * @param hidden 当前藏起来的层号
- * @param targets 本次要作用到的层号
+ * 元素类型是泛型：图层身份从"槽位号 `Int`"换成了 `PamTimeline.LayerKey`（顶层槽位号 +
+ * 嵌套路径，见那里），而这里的集合运算跟身份长什么样毫无关系，不必跟着改一遍。
+ *
+ * @param hidden 当前藏起来的层
+ * @param targets 本次要作用到的层
  */
-internal fun applyLayerBatch(hidden: Set<Int>, targets: Set<Int>, mode: LayerBatch): Set<Int> =
+internal fun <T> applyLayerBatch(hidden: Set<T>, targets: Set<T>, mode: LayerBatch): Set<T> =
     when (mode) {
         LayerBatch.Show -> hidden - targets
         LayerBatch.Hide -> hidden + targets
