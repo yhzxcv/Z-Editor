@@ -3,9 +3,8 @@ package com.example.z_editor.datapack.pam
 import kotlin.math.roundToInt
 
 /**
- * PAM 二进制编码（纯 Kotlin / JVM 可测，无 Android 依赖）。
- * 另外所有字段都做范围校验后才写：手改过的 JSON 越界时给出人话，而不是写出一个
- * 能过编译、游戏读不懂的文件。
+ * PAM 二进制编码（纯 JVM 可测）。所有字段先范围校验再写：手改 JSON 越界时给人话，
+ * 而不是写出一个能过编译、游戏读不懂的文件。
  */
 object PamBinaryWriter {
 
@@ -156,8 +155,8 @@ object PamBinaryWriter {
             flags = flags or A_NAME
             out.string16(add.name, "append.name")
         }
-        // encode() 已经过 normalized()，此处 ?: 只是给直接调用者兜底；
-        // 注意 0.0 是合法值（会写一个值为 0 的标志位），只有 null 才算"省略"。
+        // encode() 已过 normalized()，此处 ?: 只给直接调用者兜底；0.0 是合法值（会写值为 0 的标志位），
+        // 只有 null 才算"省略"。
         val timescale = add.timescale ?: 1.0
         if (timescale != 1.0) {
             flags = flags or A_TIMESCALE
@@ -177,8 +176,8 @@ object PamBinaryWriter {
             flags = flags or move.index
         }
 
-        // transform 的长度决定形态：6=矩阵、3=旋转、2=纯平移
-        // 六项那支的下标交叉是列主序↔行主序的换算，与 reader 互逆 —— 见 writeImage 的说明
+        // transform 长度决定形态：6=矩阵、3=旋转、2=纯平移；六项那支的下标交叉是列主序↔行主序换算，
+        // 与 reader 互逆（见 writeImage）
         if (t.size == 6) {
             flags = flags or M_MATRIX
             out.scaled32(t[0], 65536.0, "change.matrix[0]")
@@ -248,8 +247,8 @@ object PamBinaryWriter {
 }
 
 /**
- * 小端输出缓冲。带"占位后回填"能力：`AddsInfo`/`MovesInfo` 的标志字物理位置在记录
- * 最前面，数值却是读完才知道，所以先写两个字节的 0，最后就地补上。
+ * 小端输出缓冲，带"占位后回填"能力：`AddsInfo`/`MovesInfo` 的标志字物理位置在记录最前面、
+ * 数值读完才知道，故先写两个字节的 0，最后就地补上。
  */
 private class Output(initial: Int = 8192) {
 
@@ -305,11 +304,9 @@ private class Output(initial: Int = 8192) {
     }
 
     /**
-     * 同 [scaled16]，但落成 **u16**（0..65535）。
-     *
-     * **只给头部的 `size` 用**：它是尺寸、不可能为负，而全屏背景能到 2304×1536
-     * （÷20 = 46080 > 32767），走 [scaled16] 会被范围检查拦下。紧邻的 `position`
-     * 是有符号的，仍走 [scaled16] —— 这个不对称有实测依据，见 `PamBinaryReader.decode`。
+     * 同 [scaled16]，但落成 **u16**（0..65535）。**只给头部的 `size` 用**：全屏背景 2304×1536
+     * ÷20 = 46080 > 32767，走 [scaled16] 会被范围检查拦下；紧邻的 `position` 是有符号的、仍走
+     * [scaled16] —— 这个不对称有实测依据，见 `PamBinaryReader.decode`。
      */
     fun scaledU16(v: Double, factor: Double, what: String) {
         val scaled = v * factor

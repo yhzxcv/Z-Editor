@@ -1,19 +1,17 @@
 package com.example.z_editor.datapack.pam.gif
 
 /**
- * 透明判定阈值：α ≥ 此值视为不透明。GIF 的透明是二值的（某索引要么全透要么不透），
- * 部件抗锯齿的软边会被硬切——这是格式本身的限制，帮助文案里要说明。
+ * 透明判定阈值：α ≥ 此值视为不透明。GIF 透明是二值的，部件抗锯齿的软边会被硬切
+ * —— 格式本身的限制，帮助文案里要说明。
  */
 internal const val ALPHA_OPAQUE_THRESHOLD = 128
 
 /**
- * 一张 GIF 的全局调色板（纯 JVM）。
+ * 一张 GIF 的全局调色板（纯 JVM）。`colors[i]` 是 0x00RRGGBB；`transparentIndex >= 0` 时该索引
+ * 代表透明（RGB 占位 0x000000），颜色匹配永不落到它头上。
  *
- * `colors[i]` 是 0x00RRGGBB；`transparentIndex >= 0` 时该索引代表透明（RGB 值不参与显示，
- * 占位 0x000000），颜色匹配永不落到它头上。
- *
- * 构建刻意只用 **5-bit/通道直方图 + 整数运算**（见 [GifPaletteBuilder]）：金样例测试要求
- * 同输入必得同输出，任何 HashMap 迭代序都会让它抖。
+ * 构建刻意只用 **5-bit/通道直方图 + 整数运算**（见 [GifPaletteBuilder]）：金样例要求同输入必得
+ * 同输出，任何 HashMap 迭代序都会让它抖。
  */
 class GifPalette internal constructor(val colors: IntArray, val transparentIndex: Int) {
 
@@ -28,12 +26,12 @@ class GifPalette internal constructor(val colors: IntArray, val transparentIndex
         bits
     }
 
-    /** LZW 最小码长。GIF 规定 ≥ 2：哪怕调色板只有 2 色也得用 2 个根码起步。 */
+    /** LZW 最小码长。GIF 规定 ≥ 2：哪怕只有 2 色也得用 2 个根码起步。 */
     val minCodeSize: Int get() = maxOf(2, sizeBits + 1)
 
     /**
-     * 最近色的线性扫描（RGB 欧氏距离平方，平手取更小索引）——只做 miss 兜底，
-     * 编码器的「精确命中表 + 15-bit 体素 LUT」挡掉了绝大多数调用。透明槽不参与匹配。
+     * 最近色线性扫描（RGB 欧氏距离平方，平手取更小索引）—— 只做 miss 兜底，
+     * 编码器的「精确命中表 + 15-bit 体素 LUT」挡掉了绝大多数调用；透明槽不参与匹配。
      */
     fun nearestIndex(rgb: Int): Int {
         val from = if (transparentIndex == 0) 1 else 0
@@ -63,9 +61,8 @@ class GifPalette internal constructor(val colors: IntArray, val transparentIndex
 object GifPaletteBuilder {
 
     /**
-     * 5-bit/通道颜色直方图（32768 桶）。选 IntArray 而不是 HashMap：
-     * ① 遍历序 = 键升序，构建确定性（金样例的前提）；② 内存上界 128KB，不随画面颜色数涨。
-     * 代价是每通道 ±4 的量化误差——对本来就要压到 ≤256 色的 GIF 无感。
+     * 5-bit/通道颜色直方图（32768 桶）。选 IntArray 而非 HashMap：遍历序 = 键升序（金样例的
+     * 确定性前提）、内存上界 128KB；代价是每通道 ±4 量化误差，对 ≤256 色的 GIF 无感。
      */
     class Histogram {
         internal val bins = IntArray(1 shl 15)
@@ -110,7 +107,7 @@ object GifPaletteBuilder {
         val reals: IntArray = when {
             // 全透明/零采样：单色 + 透明槽也是一张合法 GIF
             n == 0 -> intArrayOf(0x000000)
-            // 颜色装得下就一色不丢（走这条路径时量化才是无损的，回环测试依赖它）
+            // 颜色装得下就一色不丢（这条路径量化无损，回环测试依赖它）
             n <= usable -> exactColors(keys, counts, n)
             else -> medianCut(keys, counts, n, usable)
         }
@@ -131,9 +128,8 @@ object GifPaletteBuilder {
         (expand5(key shr 10) shl 16) or (expand5(key shr 5 and 0x1F) shl 8) or expand5(key and 0x1F)
 
     /**
-     * median cut：按像素计数加权（背景像素多、预算就多，卡通部件只需少数槽），
-     * 分裂权重最大的盒（平手取先创建的——确定性另一处落点），沿最长的通道轴按加权中位切。
-     * 通道值只有 0..31，盒内排序用计数排序（稳定，避免 Comparator 引入任何不确定性）。
+     * median cut：按像素计数加权（背景像素多、预算就多），分裂权重最大的盒（平手取先创建的），
+     * 沿最长通道轴按加权中位切；通道值只有 0..31，盒内用计数排序（稳定，避免任何不确定性）。
      */
     private fun medianCut(keys: IntArray, counts: IntArray, n: Int, target: Int): IntArray {
         val boxes = ArrayList<Pair<Int, Int>>(target) // (start, len)，作用在 keys/counts 上

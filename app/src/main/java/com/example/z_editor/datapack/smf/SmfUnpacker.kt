@@ -14,23 +14,18 @@ import java.util.zip.Inflater
  * SMF unpacker — extracts every RSGP subgroup's files from an RSB container
  * (or a standalone RSGP) into a plain output directory using java.io.File.
  *
- * 1:1 port of scripts/pvz2_tool/smf_unpacker.py.  Reads go through SAF
- * (contentResolver), writes go to a real public folder via java.io.File.
- * The caller must hold MANAGE_EXTERNAL_STORAGE before writing.
+ * Ported from scripts/pvz2_tool/smf_unpacker.py；只实现 App 暴露的那部分能力。
+ * Reads go through SAF (contentResolver), writes go to a real public folder via java.io.File;
+ * the caller must hold MANAGE_EXTERNAL_STORAGE before writing.
  *
- * **大文件**：整条链路是"按需定位读"的，不把包读进内存。输入优先直接拿
- * SAF 的 fd 做定位读（[ChannelByteSource]），拿不到才流式拷进临时文件；
- * 每个子组的 data/image 段要么是源文件里的一段区间（零拷贝），要么解压后
- * 落临时文件，只有小段才在内存里。条目逐个流式拷到输出。
- * 于是常驻内存与包大小无关 —— 500MB 的包在 256MB 堆上也能解。
- *
- * 失败一律走 [Result.failure]，并且顶层连 `Throwable` 一起兜 —— 原先只
- * `catch (Exception)`，而 `OutOfMemoryError` 是 `Error`，会直接穿透出去
+ * **大文件**：全链路按需定位读 + 流式拷贝，不把包读进内存 —— 常驻内存与包大小无关，
+ * 500MB 的包在 256MB 堆上也能解。失败一律走 [Result.failure]，且顶层连 `Throwable`
+ * 一起兜：原先只 `catch (Exception)`，而 `OutOfMemoryError` 是 `Error` 会直接穿透出去
  * 把应用闪退掉（这正是 500M 数据包闪退的根因）。
  *
- * Deliberately shares SmfPacker's parseRsgpFileList / magic constants and
- * does NOT reuse any patching logic.  Data/image section decompression uses
- * a strict inflater (fails loudly instead of silently returning garbage).
+ * Deliberately shares SmfPacker's parseRsgpFileList / magic constants and does NOT
+ * reuse any patching logic.  Data/image decompression uses a strict inflater
+ * (fails loudly instead of silently returning garbage).
  */
 object SmfUnpacker {
     private const val TAG = "SmfUnpacker"
@@ -58,33 +53,19 @@ object SmfUnpacker {
     private val POPCAP_LAYOUTS = listOf(8 to false, 8 to true, 12 to false)
 
     data class UnpackOptions(
-        /** Only extract entries whose internal path ends with .rton (case-insensitive). */
-        val onlyRton: Boolean = false,
-        /** Skip image entries entirely (still counted in progress). */
-        val skipImages: Boolean = false,
-        /** Only process subgroups whose name starts with this prefix. */
-        val subgroupFilterPrefix: String? = null,
         /**
          * 把 .ptx 图像条目解码成 PNG 写出（同名 .png），而不是原样落地 .ptx。
-         *
-         * 解不出来的（格式未支持、PTX_INFO 对不上）**回退为写原始 .ptx**，绝不静默丢文件
-         * —— 见 [UnpackResult.pngFallback]。独立的 RSGP 没有 PTX_INFO 表，全部回退。
+         * 解不出来的一律**回退为写原始 .ptx**，绝不静默丢文件（见 [UnpackResult.pngFallback]）；
+         * 独立 RSGP 没有 PTX_INFO 表，全部回退。
          */
         val convertPtxToPng: Boolean = false,
-        /**
-         * 转 PNG 的同时**保留原 .ptx**（.png 与 .ptx 并存）。
-         *
-         * 仅在 [convertPtxToPng] 为真时有意义；关闭时 .ptx 本来就会原样落地，无需再留。
-         * 解码失败的那部分不受影响——它们无论开关如何都只有 .ptx。
-         */
+        /** 转 PNG 时**保留原 .ptx**（仅 [convertPtxToPng] 为真时有意义）。 */
         val keepPtx: Boolean = false
     )
 
     data class UnpackResult(
         val fileCount: Int,
         val bytesWritten: Long,
-        /** Image entries skipped due to the skipImages option. */
-        val skippedImages: Int,
         /** Entries with size == 0. */
         val skippedZeroLength: Int,
         /** Entries whose offset+size fell outside the section. */
@@ -95,7 +76,7 @@ object SmfUnpacker {
         val skippedInvalid: Int,
         /** Entries written under a sanitized path different from their internal path. */
         val sanitizedCount: Int,
-        /** Number of subgroups actually processed (after filter + bounds checks). */
+        /** Number of subgroups actually processed (after bounds checks). */
         val subgroupsProcessed: Int,
         /** .ptx 成功解码并按 .png 写出的数量（仅 convertPtxToPng 时非零）。 */
         val pngWritten: Int,
@@ -140,9 +121,8 @@ object SmfUnpacker {
     // ---- 输入 / 外层包装 ----
 
     /**
-     * 打开输入。首选直接拿 SAF 的 fd 做定位读：500MB 的包不必先复制一份到
-     * 临时目录（那既费时又费盘）。拿不到可定位的 fd（云盘 provider 给的是
-     * 管道）才回退到流式复制。
+     * 打开输入。首选直接拿 SAF 的 fd 做定位读 —— 500MB 的包不必先复制一份到临时目录；
+     * 拿不到可定位的 fd（云盘 provider 给的是管道）才回退到流式复制。
      */
     private fun openInput(context: Context, uri: Uri, workDir: File): ByteSource {
         val pfd = try {
@@ -187,11 +167,8 @@ object SmfUnpacker {
     }
 
     /**
-     * 剥掉外层包装（RSLB → PopCap zlib），返回可直接解析的载荷源。
-     *
-     * 每剥一层都是**流式**写进临时文件，不再整块进内存 —— 原先
-     * `decompress` 里那个 `ByteArrayOutputStream(totalUncomp.toInt())`
-     * 本身就是一次几百 MB 的分配。
+     * 剥掉外层包装（RSLB → PopCap zlib），返回可直接解析的载荷源。每剥一层都**流式**写进
+     * 临时文件，不像原先 `ByteArrayOutputStream(totalUncomp.toInt())` 那样一次分配几百 MB。
      */
     private fun unwrapOuterLayers(src: ByteSource, workDir: File): ByteSource {
         val opened = mutableListOf(src)
@@ -223,9 +200,9 @@ object SmfUnpacker {
     }
 
     /**
-     * 外层 PopCap 压缩：真实文件用 byte 8 起的 zlib 流，SmfPacker 自己的
-     * 压缩/解压助手则假定 byte 8 / byte 12 起的裸 deflate。逐个候选试，
-     * 用结果的容器 magic 判优，这样无论哪个约定产出的文件都能正解。
+     * 外层 PopCap 压缩：真实文件用 byte 8 起的 zlib 流，SmfPacker 的压缩/解压助手则假定
+     * byte 8 / byte 12 起的裸 deflate。逐个候选试，用结果的容器 magic 判优，这样哪个
+     * 约定产出的文件都能正解。
      */
     private fun unwrapPopcap(src: ByteSource, workDir: File): ByteSource {
         for ((offset, nowrap) in POPCAP_LAYOUTS) {
@@ -319,14 +296,10 @@ object SmfUnpacker {
         while (i < sgInfoEntries && pos + stride <= src.size) {
             // 这条目要读到 +200 的 ptx_BeforeNumber（即第 204 字节）才算完整
             if (pos + SG_ENTRY_READ_MAX > src.size) break
-            val name = src.fixedCString(pos, 128)
             val rsgOffset = src.u32At(pos + 128)
             val infoStart = pos
             pos += stride
             i++
-
-            val filter = state.options.subgroupFilterPrefix
-            if (filter != null && !name.startsWith(filter, ignoreCase = true)) continue
 
             // Subgroup's own RSGP header must fit.
             if (rsgOffset + 80 > src.size) continue
@@ -389,8 +362,8 @@ object SmfUnpacker {
     }
 
     /**
-     * 读一段文件列表区。语义与改流式之前一致：区间超出文件尾就**截断**
-     * （而不是整段作废），损坏的长度字段也不会让我们一次性分配过大内存。
+     * 读一段文件列表区。区间超出文件尾就**截断**（不是整段作废），损坏的长度字段也不会
+     * 导致一次性超大分配。
      */
     private fun readFileList(
         src: ByteSource,
@@ -410,16 +383,13 @@ object SmfUnpacker {
     private fun countTotal(state: State, subgroups: List<Subgroup>) {
         for (sg in subgroups) {
             for (e in sg.entries) {
-                if (isWanted(e, state.options)) state.total++
+                if (isWanted(e)) state.total++
             }
         }
     }
 
     /** 该条目这次是否需要落地（进度条口径，与提取循环保持一致）。 */
-    private fun isWanted(e: SmfPacker.RsgpFileEntry, options: UnpackOptions): Boolean {
-        if (e.name.isEmpty()) return false
-        return !(options.onlyRton && !e.name.endsWith(".rton", ignoreCase = true))
-    }
+    private fun isWanted(e: SmfPacker.RsgpFileEntry): Boolean = e.name.isNotEmpty()
 
     private fun processSubgroup(
         src: ByteSource,
@@ -430,26 +400,21 @@ object SmfUnpacker {
     ) {
         val options = state.options
 
-        // 先判断这一段到底用不用得上：没人要的段连解压都不做。
-        // 500M 级数据包里 image 段动辄几百 MB，这一条是省内存的大头
-        // （勾上「跳过图片」或「仅解包 RTON」时整段都不会被碰）。
-        val needData = sg.entries.any { isWanted(it, options) && !it.isImage }
-        val needImage = !options.skipImages && sg.entries.any { isWanted(it, options) && it.isImage }
+        // 没人要的段连解压都不做：500M 级数据包里 image 段动辄几百 MB，无条目时整段不碰，
+        // 是省内存的大头。
+        val needData = sg.entries.any { isWanted(it) && !it.isImage }
+        val needImage = sg.entries.any { isWanted(it) && it.isImage }
 
         val data = if (needData) openDataSection(src, sg, workDir) else null
         val image = if (needImage) openImageSection(src, sg, workDir) else null
 
         try {
             for (e in sg.entries) {
-                if (!isWanted(e, options)) continue
+                if (!isWanted(e)) continue
 
                 state.done++
                 state.onProgress(state.done, state.total, e.name)
 
-                if (options.skipImages && e.isImage) {
-                    state.skippedImages++
-                    continue
-                }
                 val section = if (e.isImage) image else data
                 if (section == null) {
                     state.skippedInvalid++
@@ -505,8 +470,8 @@ object SmfUnpacker {
     // ---- 段的打开 ----
 
     /**
-     * data 段。分支顺序与旧的 `slice/inflate` 判断逐条对齐，保证
-     * `skippedOob` / `skippedInvalid` 的计数口径不变。
+     * data 段。分支顺序与旧的 `slice/inflate` 判断逐条对齐，保证 `skippedOob` /
+     * `skippedInvalid` 的计数口径不变。
      */
     private fun openDataSection(src: ByteSource, sg: Subgroup, workDir: File): Section? {
         if (sg.compFlags and 2 == 0) return slice(src, sg.rsgOffset + sg.dataOffset, sg.compDataSize)
@@ -536,8 +501,8 @@ object SmfUnpacker {
     }
 
     /**
-     * 解压一段出来。小段放内存，大段落临时文件 —— 大包的 image 段解压后
-     * 能到几百 MB，正是原先 `copyOfRange` 把堆撑爆的地方。
+     * 解压一段。小段放内存，大段落临时文件 —— 大包的 image 段解压后能到几百 MB，正是原先
+     * `copyOfRange` 把堆撑爆的地方。
      */
     private fun inflateSection(
         src: ByteSource,
@@ -577,8 +542,8 @@ object SmfUnpacker {
      * @return true = PNG 已写出（调用方应跳过原始 .ptx）；false = 解不出来，调用方回退写 .ptx。
      *
      * 三道闸：没有 part1Index / PTX_INFO 下标越界 / 格式未实现 —— 任一不过都回退，不猜。
-     * 大纹理的 `IntArray` + `Bitmap` 可能吃满堆，这里连 `Throwable` 一起兜住：
-     * 宁可回退成原样写 .ptx，也不能因为一张图把整次解包搞崩。
+     * 大纹理的 `IntArray` + `Bitmap` 可能吃满堆，这里连 `Throwable` 一起兜住，不因一张图
+     * 把整次解包搞崩。
      */
     private fun writePtxPng(
         section: Section,
@@ -589,8 +554,9 @@ object SmfUnpacker {
         state: State,
         outputRootDir: File
     ): Boolean {
-        if (e.part1Index < 0) return false
-        val info = state.ptxInfos.getOrNull(sg.ptxBeforeNumber + e.part1Index) ?: return false
+        val gi = RsbTextureIndex.globalPtxIndex(sg.ptxBeforeNumber, e)
+        if (gi < 0) return false
+        val info = state.ptxInfos.getOrNull(gi) ?: return false
         if (!PtxDecoder.isSupported(info.format)) return false
         if (e.size > MAX_PTX_ENTRY) return false
 
@@ -701,14 +667,12 @@ object SmfUnpacker {
     }
 
     /**
-     * 把底层异常翻成人能看的话。
-     *
-     * `OutOfMemoryError` 单独处理：说明这次确实撞上内存墙了（比如
-     * PTX→PNG 的巨型纹理），给出可操作的下一步，而不是一句 "null"。
+     * 把底层异常翻成人话。`OutOfMemoryError` 单独处理：说明这次确实撞上内存墙了
+     * （比如 PTX→PNG 的巨型纹理），给可操作的下一步，而不是一句 "null"。
      */
     private fun friendlyError(e: Throwable): Exception = when (e) {
         is OutOfMemoryError ->
-            Exception("内存不足，解包中断。可先勾选「跳过图片」或「仅解包 RTON」降低内存占用。", e)
+            Exception("内存不足，解包中断。可先关掉「PTX 转 PNG」降低内存占用。", e)
 
         is Exception -> e
         else -> Exception("${e.javaClass.simpleName}: ${e.message}", e)
@@ -725,17 +689,12 @@ object SmfUnpacker {
     private const val MAX_TOTAL_PATH = 3800
 
     /**
-     * Sanitize an internal package path (already '/' separated) into a safe
-     * relative path under the output root.  Returns null to skip the entry:
-     *   - empty / NUL bytes
-     *   - '..' traversal segments
-     *   - Windows reserved device names (CON, PRN, COM1.., incl. "CON.txt")
-     * Rewrites (returns a different path, counts as sanitized):
-     *   - trailing dots/spaces (FAT/sdcardfs illegality)
-     *   - illegal chars : * ? " < > |  → '_'
-     *   - leading '.' → prefix '_' so files stay visible
-     *   - segment > 200 chars → truncate
-     *   - whole relative path > 3800 chars → flatten to a single component
+     * Sanitize an internal package path (already '/' separated) into a safe relative path
+     * under the output root.  Returns null (skip the entry) for: empty / NUL bytes,
+     * '..' traversal segments, Windows reserved device names (CON, PRN, COM1.., incl. "CON.txt").
+     * Rewrites (counts as sanitized): trailing dots/spaces (FAT/sdcardfs illegality),
+     * illegal chars : * ? " < > | → '_', leading '.' → prefix '_', segment > 200 chars
+     * (truncate), whole relative path > 3800 chars (flatten to a single component).
      */
     private fun sanitizePath(internalPath: String): String? {
         if (internalPath.isEmpty()) return null
@@ -778,8 +737,7 @@ object SmfUnpacker {
     // ---- Internal state (mutable, per unpack call) ----
 
     /**
-     * 一个子组的解析结果。偏移/尺寸一律 Long（u32 无符号解释），
-     * 免得 >2GB 的文件里偏移读成负数。
+     * 一个子组的解析结果。偏移/尺寸一律 Long（u32 无符号解释），免得 >2GB 的文件里读成负数。
      */
     private data class Subgroup(
         val rsgOffset: Long,
@@ -803,7 +761,6 @@ object SmfUnpacker {
         var done = 0
         var fileCount = 0
         var bytesWritten = 0L
-        var skippedImages = 0
         var skippedZeroLength = 0
         var skippedOob = 0
         var skippedUnsafePaths = 0
@@ -818,7 +775,6 @@ object SmfUnpacker {
         fun toResult(outputDir: File) = UnpackResult(
             fileCount = fileCount,
             bytesWritten = bytesWritten,
-            skippedImages = skippedImages,
             skippedZeroLength = skippedZeroLength,
             skippedOob = skippedOob,
             skippedUnsafePaths = skippedUnsafePaths,

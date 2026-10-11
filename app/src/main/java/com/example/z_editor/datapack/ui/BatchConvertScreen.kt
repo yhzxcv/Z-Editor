@@ -1,7 +1,6 @@
 package com.example.z_editor.datapack.ui
 
 import android.content.Context
-import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -43,7 +42,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -150,20 +148,6 @@ private data class BatchResult(
 )
 
 // ---- Pure helpers ----
-
-/**
- * 产物命名规则：扩展名改变时直接用新扩展名（如 foo.rton → foo.json）；
- * 基名已带目标扩展名时不重复追加（level.json.rton → level.json 而非 level.json.json，见 [withTargetExtension]）；
- * 扩展名不变或目标已存在（冲突）时，在文件名末尾追加 `~` 直到不冲突
- * （如 foo.rton → foo.rton~）。放弃原先 _enc/_plain/_decoded/_encoded 后缀。
- */
-private fun resolveUniqueOutputName(dir: File?, baseName: String, d: ConvertDirection): String {
-    var name = withTargetExtension(baseName, d.outputExtension)
-    while (dir != null && File(dir, name).exists()) {
-        name += "~"
-    }
-    return name
-}
 
 /** Format detection is content-driven (no extension gating); order is mutually exclusive. */
 private fun detectFormat(bytes: ByteArray): SourceFormat? {
@@ -372,7 +356,7 @@ fun BatchConvertScreen(onBack: () -> Unit) {
                         resolveUniqueOutputName(
                             file.parentFile,
                             file.name.substringBeforeLast('.'),
-                            d
+                            d.outputExtension
                         )
                     )
                     outFile.parentFile?.mkdirs()
@@ -418,7 +402,7 @@ fun BatchConvertScreen(onBack: () -> Unit) {
                             resolveUniqueOutputName(
                                 outputDir,
                                 file.name.substringBeforeLast('.'),
-                                d
+                                d.outputExtension
                             )
                         )
                         outFile.parentFile?.mkdirs()
@@ -467,8 +451,7 @@ fun BatchConvertScreen(onBack: () -> Unit) {
                     // 跑动中不给走：任务跑在页面的 scope 上，走了就既没结果也没提示
                     IconButton(
                         onClick = handleBack,
-                        // 跟下面的 enabled 一起压 alpha 才看得出灰：Icon 写死了 tint，
-                        // 光靠 enabled=false 压不动它。
+                        // Icon 写死了 tint，光靠 enabled=false 压不出灰，须与下方 enabled 一起压 alpha
                         modifier = Modifier.alpha(if (isConverting) DISABLED_ALPHA else 1f),
                         enabled = !isConverting
                     ) {
@@ -560,7 +543,7 @@ fun BatchConvertScreen(onBack: () -> Unit) {
                 )
             }
             item {
-                // 与上面的输入框拉开：LazyColumn 的 spacedBy 只有 8dp，按钮会显得贴在输入框上
+                // spacedBy 只有 8dp，手动撑开免得按钮贴在输入框上
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = { analyzePath() },
@@ -772,12 +755,7 @@ fun BatchConvertScreen(onBack: () -> Unit) {
                 OutlinedTextField(
                     value = keyInput, onValueChange = { keyInput = it },
                     label = { Text("PvZ2 密钥") }, singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        focusedBorderColor = themeColor,
-                        focusedLabelColor = themeColor,
-                        cursorColor = themeColor
-                    )
+                    colors = datapackFieldColors(themeColor)
                 )
             },
             confirmButton = {
@@ -835,100 +813,6 @@ fun BatchConvertScreen(onBack: () -> Unit) {
 }
 
 // ---- Display helpers ----
-
-@Composable
-private fun SectionHeader(
-    icon: ImageVector,
-    title: String,
-    subtitle: String
-) {
-    Column(modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                icon,
-                null,
-                tint = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                title, fontWeight = FontWeight.Bold, fontSize = 16.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        Spacer(Modifier.height(2.dp))
-        Text(
-            subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 26.dp)
-        )
-    }
-}
-
-@Composable
-private fun EmptyHint(
-    icon: ImageVector,
-    message: String,
-    path: String
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-        ),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .padding(24.dp)
-                .fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Icon(
-                icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.size(40.dp)
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(
-                message, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                path, fontSize = 13.sp, color = MaterialTheme.colorScheme.secondary,
-                fontWeight = FontWeight.Medium, textAlign = TextAlign.Center
-            )
-        }
-    }
-}
-
-@Composable
-private fun ErrorBanner(title: String, body: String) {
-    // 纯色 error 容器 + onError 内容，与 SmfUnpackerScreen 解包失败样式一致
-    Card(
-        // 不 fillMaxWidth 的话，短标题（如「无法解析路径」）会让卡片缩成一个窄块
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.Error,
-                    null,
-                    tint = MaterialTheme.colorScheme.onError,
-                    modifier = Modifier.size(24.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    title, fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onError, fontSize = 16.sp
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(body, fontSize = 13.sp, color = MaterialTheme.colorScheme.onError)
-        }
-    }
-}
 
 @Composable
 private fun FormatCard(
@@ -1023,27 +907,5 @@ private fun DirectionButton(
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
             )
         }
-    }
-}
-
-@Composable
-private fun ResultRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            label,
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-        )
-        Text(
-            value,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onPrimaryContainer
-        )
     }
 }

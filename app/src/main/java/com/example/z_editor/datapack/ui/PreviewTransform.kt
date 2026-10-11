@@ -9,33 +9,29 @@ const val FALLBACK_CANVAS = 768.0
  * 预览画布把一条绘制指令合成成一个 3×3 仿射矩阵（行主序 9 元，直接喂
  * `android.graphics.Matrix.setValues`）。
  *
- * 为什么要单独立一个纯 JVM 类：`android.graphics.Matrix` 在单测里是 `not mocked` 的
- * stub（本项目没开 `testOptions { isReturnDefaultValues = true }`），画布里的 `pre*`/`post*`
- * 拼接测不到 —— 而**矩阵合成的顺序已经咬过两次**：2026-09-27 的转置 bug（[[pam 矩阵转置]]）、
- * 2026-10-02 的 fit 并进输出侧（见下）。抽出来才钉得住。形态照 `LayerBatch`。
+ * 单独立一个纯 JVM 类：`android.graphics.Matrix` 在单测里是 `not mocked` 的 stub
+ *（本项目没开 `isReturnDefaultValues = true`），画布里的 `pre*`/`post*` 拼接测不到 ——
+ * 而**矩阵合成的顺序已经咬过两次**：2026-09-27 的转置 bug、2026-10-02 的 fit 并进输出侧。
+ * 形态照 `LayerBatch`。
  */
 object PreviewTransform {
 
     /**
      * 链条（**右边先作用于点**）：
-     *
-     * ```
-     * 位图像素 → ×fit（限分辨率时放大回声明尺寸）→ 帧变换 op → ×scale → 平移 (dx,dy) 到控件
-     * ```
+     * `位图像素 → ×fit（限分辨率时放大回声明尺寸）→ 帧变换 op → ×scale → 平移 (dx,dy) 到控件`
      *
      * ## fit 必须在帧变换的**输入侧**
      *
-     * 帧变换矩阵是按**声明尺寸**的像素空间定义的，而限分辨率后位图比声明尺寸小，所以要先
-     * ×fit 把位图像素放大回声明尺寸，再交给帧变换。曾经把 fit 与 scale"合成一次"拼在输出侧
-     * （`postScale(scale·fit)`）：线性部分因均匀缩放可交换而侥幸不变，**平移分量却被多乘了
+     * 帧变换矩阵按**声明尺寸**的像素空间定义，而限分辨率后位图比声明尺寸小，所以要先把位图像素
+     * ×fit 放大回声明尺寸再交给帧变换。曾经把 fit 与 scale"合成一次"拼在输出侧
+     *（`postScale(scale·fit)`）：线性部分因均匀缩放可交换而侥幸不变，**平移分量却被多乘了
      * 一个 fit**，所有部件沿径向从帧原点飞出 —— 实机上就是"限了分辨率的动画全部部件错位"。
      * 两个缩放只有作用在**同一侧**时才能合并，跨着帧变换矩阵合并就是这个事故。
      *
      * ## fit == 1 时与"无限分辨率的旧路径"逐元素相等
      *
      * 旧代码 `setValues(op) → postScale(scale) → postTranslate(dx,dy)` 合成的正是
-     * `T · S(scale) · M_op`，本函数在 fit=1 时给出同一组数 —— 这条等价性有单测守着
-     * （[PreviewTransformTest]），保证没限分辨率的动画渲染与从前完全一致。
+     * `T · S(scale) · M_op`，本函数在 fit=1 时给出同一组数 —— 有单测守着（[PreviewTransformTest]）。
      *
      * @param fitX / fitY `声明尺寸 ÷ 位图实际尺寸`（见 `PamPreviewScreen` 的 `imageFit`），
      *   未限分辨率时为 1
@@ -52,10 +48,10 @@ object PreviewTransform {
         dy: Float,
         out: FloatArray,
     ) {
-        // M = T · S(scale) · M_op · S(fit) 的闭式解。逐项写开（point 变换）：
+        // M = T · S(scale) · M_op · S(fit) 的闭式解，逐项写开（point 变换）：
         //   x' = scale·fitX·m0·x + scale·fitY·m1·y + scale·tx + dx
         //   y' = scale·fitX·m2·x + scale·fitY·m3·y + scale·ty + dy
-        // 注意 out[2]/out[5] 里**没有 fit**：fit 只放大输入坐标，不碰帧变换自带的平移。
+        // out[2]/out[5] 里**没有 fit**：fit 只放大输入坐标，不碰帧变换自带的平移。
         val m0 = (scale * fitX * op.m0).toFloat()
         val m1 = (scale * fitY * op.m1).toFloat()
         val m2 = (scale * fitX * op.m2).toFloat()
@@ -76,7 +72,7 @@ object PreviewTransform {
 
     /**
      * 取景框外扩 2%：内容常常恰好贴边，不留点余量旋转/放大的部件会被画布切掉。
-     * null 透传（那条时间线一帧都画不出东西）。宽度/高度为 0 时 pad 也是 0，与旧内联写法一致。
+     * null 透传；宽/高为 0 时 pad 也是 0，与旧内联写法一致。
      */
     fun paddedView(b: PamTimeline.Bounds?): PamTimeline.Bounds? {
         if (b == null) return null
@@ -86,14 +82,12 @@ object PreviewTransform {
 
     /**
      * 取景框 → 画布变换。**这段以前内联在 `PreviewCanvas` 里**，抽出来是为了让导出与预览
-     * 用的是同一份公式 —— 两边各写一遍就等于埋一次"导出与预览不一致"的雷。
+     * 用同一份公式 —— 两边各写一遍就等于埋一次"导出与预览不一致"的雷。
+     * 数学与旧内联版逐字相同：`scale = min(宽/取景宽, 高/取景高)`、居中偏移
+     * `(画布-取景·scale)/2`、`dx = offsetX - originX·scale`。
      *
-     * 数学与旧内联版逐字相同：
-     * `scale = min(宽/取景宽, 高/取景高)`、居中偏移 `(画布-取景·scale)/2`、
-     * `dx = offsetX - originX·scale`（减掉取景框原点）。
-     *
-     * 注意：控件那侧的 `ratio.coerceIn(0.25, 4.0)`（宽高比塑形）**故意不在这里** ——
-     * 那是控件为了不变成细长条做的限幅，导出按真实取景框算，不该跟着夹。
+     * 控件那侧的 `ratio.coerceIn(0.25, 4.0)`（宽高比塑形）**故意不在这里** —— 那是控件为了
+     * 不变成细长条做的限幅，导出按真实取景框算，不该跟着夹。
      *
      * @param width/height 画布尺寸。用 Float 而不是 Int：旧内联版的 `size.width` 就是 Float，
      *   换成 Int 会在 scale 上引入截断差。

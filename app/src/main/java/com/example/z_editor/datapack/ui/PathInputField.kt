@@ -32,11 +32,8 @@ import com.example.z_editor.data.repository.LevelRepository
 import com.example.z_editor.views.components.OpenDocumentTreeFixed
 
 /**
- * 数据包层输入框的统一配色。
- *
- * 本来是各页各写一份，正巧六处写的是同一个方案（`onSurfaceVariant` 描边 + 主题色聚焦态），
- * 于是抽出来给 [PathInputField] 和预览页的搜索框共用 —— 这两处是最容易各自走样的，
- * 一个不带 `unfocusedBorderColor` 就会退回 M3 默认的 `outline`，摆在别的框旁边一眼看出不同。
+ * 数据包层输入框的统一配色；原先各页各写一份、方案恰好相同，已统一走这里。
+ * 少一个 `unfocusedBorderColor` 就会退回 M3 默认的 `outline`,摆在别的框旁边一眼看出不同。
  */
 @Composable
 internal fun datapackFieldColors(themeColor: Color) = OutlinedTextFieldDefaults.colors(
@@ -61,16 +58,13 @@ enum class PathPick {
 /**
  * 路径输入框：既能手打/粘贴，也能点右边的按钮从系统选择器里挑。
  *
- * 数据包层这一批页面全都只认**真实路径字符串**（`java.io.File`），所以选完要换算：
- * [LevelRepository.realPathStringOf] 认得 tree uri 和 document uri 两种形态，
- * 换算不出来（云盘、下载项、`Android/data` 等没有真实路径的位置）时**只弹提示、不动输入框** ——
- * 静默填进去一个空串或半截路径，用户会以为选上了。
- *
- * 换算成功后存下来的是**字符串**，之后不再碰这个 uri，所以**不 take 持久化权限**
- * （与 `realPathStringOf` 的说明一致：未持久化的 uri 重启后就是死的，存它反而是陷阱）。
- *
- * 本组件只管"选一个路径填进去"，**不校验**它是不是文件/是不是目录、存不存在 ——
- * 那是各页「解析路径」按钮的活，各页的报错文案也比这里更具体。
+ * 数据包层这一批页面只认**真实路径字符串**（`java.io.File`），所以选完要换算：
+ * [LevelRepository.realPathStringOf] 认得 tree uri 和 document uri；换算不出来（云盘、下载项、
+ * `Android/data` 等没有真实路径的位置）时**只弹提示、不动输入框** —— 静默填进去一个空串或
+ * 半截路径，用户会以为选上了。
+ * 换算成功后存下来的是**字符串**，之后不再碰这个 uri，所以**不 take 持久化权限**。
+ * 本组件只管"选一个路径填进去"，**不校验**它是不是文件/目录、存不存在 ——
+ * 那是各页「解析路径」按钮的活。
  */
 @Composable
 fun PathInputField(
@@ -102,8 +96,8 @@ fun PathInputField(
     val pickFile = rememberLauncherForActivityResult(OpenDocumentAtStorage(), applyPicked)
     val pickDir = rememberLauncherForActivityResult(OpenDocumentTreeFixed(), applyPicked)
 
-    // `*/*` 而不是 .pam/.json 之类的过滤器：PAM/RTON 没有注册 mime type，
-    // 按类型过滤会把它们直接从列表里藏掉，用户根本看不见要选的文件。
+    // `*/*` 而不是 .pam/.json 之类的过滤器：PAM/RTON 没有注册 mime type，按类型过滤
+    // 会把它们直接从列表里藏掉，用户根本看不见要选的文件。
     fun launchFile() = pickFile.launch(arrayOf("*/*"))
 
     OutlinedTextField(
@@ -168,10 +162,8 @@ fun PathInputField(
 /**
  * `ACTION_OPEN_DOCUMENT`，但让它从**内部存储根**开始，而不是系统默认的「最近」——
  * 数据包层要选的文件在解包目录里，「最近」页面对这个场景基本没用。
- *
- * 这条 `EXTRA_INITIAL_URI` 只是个 hint：非 AOSP ROM 上认不出这个 authority 时系统会忽略它，
- * 退回默认行为，不会报错。真在某些机型上出怪问题，把 [createIntent] 整个删掉、
- * 直接用 `ActivityResultContracts.OpenDocument()` 即可。
+ * `EXTRA_INITIAL_URI` 只是个 hint：非 AOSP ROM 认不出这个 authority 时会忽略它、退回默认行为，
+ * 不报错。真在某些机型上出怪问题，把 [createIntent] 整个删掉、直接用 `OpenDocument()` 即可。
  */
 private class OpenDocumentAtStorage : ActivityResultContracts.OpenDocument() {
     override fun createIntent(context: Context, input: Array<String>): Intent =

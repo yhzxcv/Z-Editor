@@ -3,15 +3,12 @@ package com.example.z_editor.datapack.pam.gif
 import java.io.OutputStream
 
 /**
- * GIF 的 LZW 压缩（纯 JVM，internal——只被 [GifEncoder] 用，单测直测）。
- *
- * 三个专门钉过的规范点：
- * 1. **LSB-first 位打包**（低位先出）——PNG/zlib 是 MSB-first，跨格式手写位打包的经典翻车点；
- * 2. **宽度增长按 giflib 规则**：每分配一个新码后，若 `nextCode == (1 shl width) + 1` 且
- *    `width < 12` 则 `width++`。编码端与解码端对每个"读一码→长一条"的事件同步走这条规则，
- *    位置天然对齐；提前/延后一格都会让后续码全部错位；
- * 3. **表满即时 CLEAR**：码分配到 4096 时立刻发 CLEAR 并重置——"deferred clear"（憋到
- *    下一次 miss 再清）是解码器兼容性陷阱，不做。
+ * GIF 的 LZW 压缩（纯 JVM，internal——只被 [GifEncoder] 用，单测直测）。三个专门钉过的规范点：
+ * 1. **LSB-first 位打包**（低位先出）—— PNG/zlib 是 MSB-first，跨格式手写位打包的经典翻车点；
+ * 2. **宽度增长按 giflib 规则**：每分配一个新码后若 `nextCode == (1 shl width) + 1` 且 `width < 12`
+ *    则 `width++`；编解码端同步走这条，提前/延后一格都会让后续码全部错位；
+ * 3. **表满即时 CLEAR**：码到 4096 立刻发 CLEAR 并重置 —— "deferred clear"（憋到下次 miss 再清）
+ *    是解码器兼容性陷阱，不做。
  */
 internal class GifLzw(private val minCodeSize: Int) {
 
@@ -24,7 +21,7 @@ internal class GifLzw(private val minCodeSize: Int) {
     private val clearCode = 1 shl minCodeSize
     private val eoiCode = clearCode + 1
 
-    // 开地址字典：key = (prefixCode shl 8) or suffix；codes[i] == -1 表示空槽。
+    // 开地址字典：key = (prefixCode shl 8) or suffix，codes[i] == -1 为空槽。
     // 不用 HashMap<Int,Int>：每帧 10 万像素级调用，装箱不可接受。
     private val keys = IntArray(TABLE_SIZE)
     private val codes = IntArray(TABLE_SIZE) { -1 }

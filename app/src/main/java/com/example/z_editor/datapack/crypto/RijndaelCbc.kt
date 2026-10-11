@@ -1,12 +1,9 @@
 package com.example.z_editor.datapack.crypto
 
 /**
- * Rijndael-192-CBC cipher — 1:1 port of pyvz2's RijndaelCBC class
- * (pyvz2rijndael.py from nineteendo/pyvz2).
- *
- * PvZ2 uses 24-byte blocks with a 32-byte key.
- * IV is derived from key[4:28] (not passed separately).
- * Encrypt pads internally with zeros; decrypt strips trailing nulls.
+ * Rijndael-192-CBC cipher — 1:1 port of pyvz2's RijndaelCBC class (pyvz2rijndael.py).
+ * PvZ2 uses 24-byte blocks with a 32-byte key; IV is derived from key[4:28] (not passed separately).
+ * Encrypt zero-pads internally; decrypt strips trailing nulls.
  */
 class RijndaelCbc(
     val key: ByteArray,
@@ -180,7 +177,6 @@ class RijndaelCbc(
             val kE = Array(rounds + 1) { IntArray(bC) }
             val kD = Array(rounds + 1) { IntArray(bC) }
 
-            // Copy user material bytes into temporary ints
             val tk = IntArray(kC) { i ->
                 val off = i * 4
                 (key[off].toInt() and 0xFF shl 24) or
@@ -189,7 +185,6 @@ class RijndaelCbc(
                         (key[off + 3].toInt() and 0xFF)
             }
 
-            // Copy values into round key arrays
             var t = 0
             var j = 0
             while (j < kC && t < roundKeyCount) {
@@ -223,7 +218,6 @@ class RijndaelCbc(
                             )
                     for (i in kC / 2 + 1 until kC) tk[i] = tk[i] xor tk[i - 1]
                 }
-                // Copy values into round key arrays
                 j = 0
                 while (j < kC && t < roundKeyCount) {
                     kE[t / bC][t % bC] = tk[j]
@@ -376,7 +370,7 @@ class RijndaelCbc(
             prevBlock = block
         }
 
-        // Strip trailing nulls (pyvz2's logic)
+        // Strip trailing nulls
         var offset = ppt.size
         if (offset == 0) return ByteArray(0)
         val end = offset - blockSize + 1

@@ -9,15 +9,10 @@ import java.nio.channels.FileChannel
 /**
  * RSGP 的一个"段"（data 段或 image 段）的只读视图。
  *
- * 存在的理由和 [ByteSource] 一样：段的解压结果是几百 MB 级的东西，原先
- * `rawData.copyOfRange(...)` 一上来就整段进内存。现在按段的来源分三种：
- *
- * - [SourceSlice] —— 段**没压缩**，就是源文件里的一段区间，零拷贝；
- * - [MemorySection] —— 段解压后不大（[SmfUnpacker] 里设了阈值），直接放内存；
- * - [FileSection] —— 段解压后很大，落临时文件，写完再按需读。
- *
- * 条目提取统一走 [copyTo]（流式拷进目标文件）或 [readInto]（小条目取回字节，
- * 只给 PTX 解码用）。
+ * 理由同 [ByteSource]：段的解压结果是几百 MB 级，原先 `copyOfRange(...)` 一上来就整段进内存。
+ * 按来源分三种：[SourceSlice]（未压缩的源文件区间，零拷贝）、[MemorySection]（解压后不大的段）、
+ * [FileSection]（解压后很大，落临时文件）。条目提取统一走 [copyTo]（流式）或 [readInto]
+ * （小条目取回字节，只给 PTX 解码用）。
  */
 internal interface Section : AutoCloseable {
 
@@ -82,10 +77,8 @@ internal class MemorySection(private val bytes: ByteArray) : Section {
 }
 
 /**
- * 解压结果落在临时文件上的段。
- *
- * [close] 会**顺手删掉临时文件**，所以调用方必须保证条目已经全部提取完
- * （[SmfUnpacker.processSubgroup] 用 try/finally 保证）。
+ * 解压结果落在临时文件上的段。[close] 会**顺手删掉临时文件**，调用方必须保证条目
+ * 已全部提取完（[SmfUnpacker.processSubgroup] 用 try/finally 保证）。
  */
 internal class FileSection private constructor(
     private val file: File,

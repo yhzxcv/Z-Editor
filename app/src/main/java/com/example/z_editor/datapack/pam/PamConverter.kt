@@ -1,10 +1,8 @@
 package com.example.z_editor.datapack.pam
 
 /**
- * PAM 转换的对外门面（纯 Kotlin / JVM 可测，无 Android 依赖）。
- *
- * 两个入口（数据包工具里的独立页、SMF 解包页的开关）都走这里，保证「同一份输入
- * 得到同一份输出」，也保证两条路径的测试覆盖是同一套。
+ * PAM 转换的对外门面（纯 JVM 可测）。两个入口（数据包工具独立页、SMF 解包页开关）都走这里，
+ * 保证「同一份输入得到同一份输出」，两条路径共用一套测试覆盖。
  */
 object PamConverter {
 
@@ -30,10 +28,7 @@ object PamConverter {
         val frameCount: Int,
     )
 
-    /**
-     * 内容嗅探。用内容而不是扩展名：数据包里 `.PAM` 大小写混杂，用户手填路径时
-     * 扩展名也不一定对。
-     */
+    /** 内容嗅探而非扩展名：数据包里 `.PAM` 大小写混杂，用户手填路径的扩展名也不一定对。 */
     fun detect(data: ByteArray): SourceFormat = when {
         PamBinaryReader.looksLikePam(data) -> SourceFormat.Pam
         PamJson.looksLikeJson(data) -> SourceFormat.Json

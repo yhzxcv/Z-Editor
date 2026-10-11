@@ -86,8 +86,7 @@ object PamUnpackScan {
         var withAtlas: File? = null
         var hops = 0
         while (dir != null && hops < MAX_ANCESTOR_HOPS) {
-            // 用 atlasHere（只查本层与"ATLASES 下一层"）而不是 findAtlasDir：
-            // 后者带一次 maxDepth=3 的递归兜底，放进逐层循环会在深层目录上白扫很多遍。
+            // 用 atlasHere 而非 findAtlasDir：后者带一次 maxDepth=3 的递归兜底，放进逐层循环会白扫很多遍。
             val hasAtlas = atlasHere(dir) != null
             val hasRton = rtonCandidates(dir).isNotEmpty()
             if (hasAtlas && hasRton) return dir
@@ -203,10 +202,8 @@ object PamUnpackScan {
         relativePath(file, root).split('/').filter { it.isNotEmpty() }
 
     /**
-     * PAM 在哪个包组下：相对路径里**第一个纯数字段**（档位）的下一段。
-     *
-     * `IMAGES/1200/PLANT1/PLANT/AKEE/AKEE.PAM` → `PLANT1`。
-     * 认不出档位就返回 null（只影响排序提示，不影响正确性）。
+     * PAM 的包组：相对路径里**第一个纯数字段**（档位）的下一段，如 `IMAGES/1200/PLANT1/…` → `PLANT1`。
+     * 认不出档位返回 null（只影响排序提示，不影响正确性）。
      */
     internal fun groupOf(pam: File, root: File): String? {
         val segs = relativeSegments(pam, root)

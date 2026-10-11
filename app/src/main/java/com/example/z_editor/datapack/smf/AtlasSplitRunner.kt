@@ -10,10 +10,9 @@ import java.io.FileOutputStream
 /**
  * 图集拆分的执行侧：解码图集、裁剪、落盘、报进度。
  *
- * 与 `AtlasSplitter`（纯算法、可单测）分工：本类才碰 Android
- * （`Bitmap` / `BitmapFactory` / `Log`），因为单测配置没有
- * `testOptions { isReturnDefaultValues = true }`，一调 Android stub 就抛 `not mocked`。
- * 两个入口（SMF 解包页的开关、独立拆分页）共用本类，避免在 UI 里重复。
+ * 只有本类碰 Android（`Bitmap` / `BitmapFactory` / `Log`）——单测没有
+ * `testOptions { isReturnDefaultValues = true }`，一调 Android stub 就抛 `not mocked`；
+ * 纯算法与单测在 `AtlasSplitter`。两个入口（解包页开关、独立拆分页）共用本类。
  *
  * **内存**：一张 4096×4096 图集结成 ARGB 是 64 MB，所以**一张图集处理完才做下一张**，
  * 不并行、不缓存整批。峰值就是单张图集。
@@ -31,19 +30,16 @@ object AtlasSplitRunner {
         val split: Int,
         val skippedPlaceholder: Int,
         val failed: Int,
-        /** 实际解码成功的图集数 = [fromPtx5x5] + [fromPtx6x6] + [fromPng] */
+        /** 实际解码成功的图集数 = fromPtx5x5 + fromPtx6x6 + fromPng */
         val atlasUsed: Int,
         /** 经 `.ptx` 解码、反推出 5×5 块尺寸的图集数 */
         val fromPtx5x5: Int,
         /** 经 `.ptx` 解码、反推出 6×6 块尺寸的图集数 */
         val fromPtx6x6: Int,
-        /**
-         * 经 `.png` 解码的图集数。PNG 头直接给宽高，推不出（也不需要）ASTC 块尺寸，
-         * 所以单列一项，好让 [atlasUsed] 的三个分项能对上。
-         */
+        /** 经 `.png` 解码的图集数（PNG 头直接给宽高，无需也推不出 ASTC 块尺寸，故单列）。 */
         val fromPng: Int,
         val outputDir: File,
-        /** 失败明细，最多留 [MAX_REPORTED_FAILURES] 条，避免结果区被刷屏。 */
+        /** 失败明细，最多留 `MAX_REPORTED_FAILURES` 条，避免结果区被刷屏。 */
         val failures: List<String>,
     )
 
@@ -55,8 +51,7 @@ object AtlasSplitRunner {
     }
 
     /**
-     * 读 RTON 文件并解析。**已加密的会自动过一层解密**（[RtonConverter.decryptRtonBytes]），
-     * 用户不必先手动解密。
+     * 读 RTON 文件并解析；**已加密的会自动解密**（`RtonConverter.decryptRtonBytes`），用户不必先手动解密。
      *
      * @param key `datapack_prefs` 里的 `encryption_key`，与批量转换共用同一份
      */
@@ -91,7 +86,7 @@ object AtlasSplitRunner {
     /**
      * 拆分前的体检：把 `plan` 和磁盘上的图集对上。
      *
-     * 刻意放在真正开拆之前，这样「图集缺文件」「矩形越界」能在点按钮的瞬间就报出来，
+     * 刻意放在真正开拆之前，「图集缺文件」「矩形越界」才能在点按钮的瞬间报出来，
      * 而不是跑到一半才失败。
      */
     data class Prepared(
@@ -151,9 +146,9 @@ object AtlasSplitRunner {
     }
 
     /**
-     * 执行拆分。单张图片失败不中断整批，计入 [Stats.failed] 并在 [Stats.failures] 里列出。
+     * 执行拆分；单张图片失败不中断整批，计入 `Stats.failed` 与 `Stats.failures`。
      *
-     * @param onProgress `(已完成, 总数, 当前图片)`；总数按 [Prepared.splittableCount] 算
+     * @param onProgress `(已完成, 总数, 当前图片)`；总数按 `Prepared.splittableCount` 算
      */
     fun run(
         prepared: Prepared,
@@ -248,10 +243,8 @@ object AtlasSplitRunner {
     // ---- 图集加载 ----
 
     /**
-     * 已解码的一整张图集。
-     *
-     * `.ptx` 与 `.png` 只能留其一：前者是 `IntArray`、后者是 `Bitmap`，
-     * 都是 64 MB 级别的单块内存，不并存。
+     * 已解码的一整张图集。`.ptx`（IntArray）与 `.png`（Bitmap）只能留其一：
+     * 两者都是 64 MB 级别的单块内存，不并存。
      */
     private class LoadedAtlas(
         val kind: Kind,
@@ -290,7 +283,7 @@ object AtlasSplitRunner {
 
     private fun loadPng(file: File, atlas: AtlasSplitter.Atlas): LoadedAtlas? {
         val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return null
-        // PNG 头自带宽高，与 RTON 自报的尺寸核对一下：对不上说明配对错了图集，
+        // PNG 头自带宽高，与 RTON 自报的尺寸核对：对不上说明配错了图集，
         // 与其按错尺寸裁出一堆烂图，不如直接判这张图集加载失败。
         if (bmp.width != atlas.width || bmp.height != atlas.height) {
             Log.w(
@@ -354,10 +347,8 @@ object AtlasSplitRunner {
 
     /**
      * 把 RTON 的 `path` 镜像成相对路径。任一段不安全就整体作废，绝不写出输出根之外。
-     *
-     * `SmfUnpacker.sanitizePath` 是同类风险的更重版本（还管保留名、最大组件长度），
-     * 但它对目录树是清理式的；这里面对的是 RTON 里的资源路径，宁可判废也不改名，
-     * 免得产物文件名和游戏内路径对不上。
+     * 与 `SmfUnpacker.sanitizePath`（对目录树是清理式的，还管保留名与最大组件长度）不同：
+     * 这里面对的是 RTON 里的资源路径，宁可判废也不改名，免得产物文件名和游戏内路径对不上。
      */
     private fun safeRelPath(path: List<String>): String? {
         if (path.isEmpty()) return null

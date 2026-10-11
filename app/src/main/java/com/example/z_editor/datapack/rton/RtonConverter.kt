@@ -8,10 +8,7 @@ import com.example.z_editor.datapack.crypto.RijndaelCbc
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonParser
 
-/**
- * High-level RTON ↔ JSON + encrypt/decrypt converter.
- * Uses SAF for all file I/O.
- */
+/** High-level RTON ↔ JSON + encrypt/decrypt converter; all file I/O goes through SAF. */
 object RtonConverter {
 
     private val gson = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
@@ -52,8 +49,8 @@ object RtonConverter {
         return try {
             val inputBytes =
                 context.contentResolver.openInputStream(inputUri)!!.use { it.readBytes() }
-            // 用 octet-stream 而非 application/json：DocumentsProvider 会按 MIME 给扩展名对不上的
-            // 名字补扩展名，导致产物变成 level.json.json（同 HotUpdateJSONConverter）
+            // 用 octet-stream 而非 application/json：DocumentsProvider 会按 MIME 给名字补扩展名，
+            // 否则产物会变成 level.json.json（同 HotUpdateJSONConverter）
             val actualName = writeFile(
                 context,
                 outputDirUri,
@@ -128,7 +125,7 @@ object RtonConverter {
         return gson.toJson(RtonParser.parse(rtonBytes))
     }
 
-    /** 0x1000 header + Rijndael-CBC encrypt of plain RTON bytes. NO zlib. */
+    /** 0x1000 header + Rijndael-CBC encrypt of plain RTON bytes. NO zlib (unlike Pvz2Crypto's compress-then-encrypt pipeline). */
     fun encryptRtonBytes(plainBytes: ByteArray, key: String): ByteArray {
         val keyBytes = Pvz2Crypto.prepareKey(key)
         val cipher = RijndaelCbc(keyBytes, RijndaelCbc.BLOCK_SIZE)
@@ -154,8 +151,8 @@ object RtonConverter {
      * 写入产物，返回它落盘后的实际显示名。
      *
      * mimeType 只是给 DocumentsProvider 的提示，个别 provider 会照它改写文件名（补扩展名），
-     * 所以创建后核对一次实际名字，不一致就改回来；改不动也只能照实返回，免得调用方
-     * toast 出去的名字和磁盘上的文件对不上。
+     * 所以创建后核对一次实际名字，不一致就改回来；改不动也只能照实返回，
+     * 免得 toast 的名字和磁盘上的文件对不上。
      */
     private fun writeFile(
         context: Context,

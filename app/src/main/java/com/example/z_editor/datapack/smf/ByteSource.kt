@@ -10,21 +10,13 @@ import java.nio.channels.FileChannel
 /**
  * 只读随机访问字节源。
  *
- * **为什么需要它**：SMF 数据包动辄几百 MB，原先的实现在
- * `inputStream.readBytes()` 那一步就把整个文件读成 ByteArray —— 500MB 的文件
- * 光读取（扩容 + `toByteArray()` 拷贝）峰值就 ~1GB，直接 `OutOfMemoryError`。
- * 而 `OutOfMemoryError` 是 `Error` 不是 `Exception`，会穿透
- * `catch (e: Exception)` 让应用闪退，连错误文案都来不及给。
+ * **为什么需要它**：SMF 包动辄几百 MB，原先 `readBytes()` 一步就把整包读进内存，
+ * 直接 `OutOfMemoryError`；而 `OutOfMemoryError` 是 `Error` 不是 `Exception`，
+ * 会穿透 `catch (e: Exception)` 把应用闪退掉，连错误文案都来不及给。
  *
- * 改成"按需定位读取"后，解包链路的常驻内存与文件大小无关。
- *
- * **契约：越界读取一律返回 0 / null / 空串，绝不抛异常。**
- * 这条是从 [RsbTextureIndex] 一路延续下来的——坏容器应该被跳过（并计入
- * `skippedOob` / `skippedInvalid`），而不是让整次解包崩掉。真正的越界判定
- * 由调用方（条目 offset+size 与段大小的比较）负责。
- *
- * 读取方法**不是线程安全的**（[ChannelByteSource] 复用了内部暂存缓冲）。
- * 解包链路全程单线程，够用。
+ * **契约：越界读取一律返回 0 / null / 空串，绝不抛异常。** 坏容器应由调用方跳过
+ * （计入 `skippedOob` / `skippedInvalid`），越界判定也由调用方负责。
+ * 读取方法**非线程安全**（[ChannelByteSource] 复用内部暂存缓冲）。
  */
 internal interface ByteSource : Closeable {
 
@@ -101,7 +93,7 @@ internal class ArrayByteSource(private val data: ByteArray) : ByteSource {
         return v
     }
 
-    override fun close() = Unit   // 内存里的数组没什么可关的
+    override fun close() = Unit
 }
 
 internal fun ByteArray.asByteSource(): ByteSource = ArrayByteSource(this)
@@ -109,10 +101,8 @@ internal fun ByteArray.asByteSource(): ByteSource = ArrayByteSource(this)
 // ---- 文件实现 ----
 
 /**
- * [FileChannel] 支持的随机访问源。
- *
- * 既能包装 app 自己开的临时文件，也能直接包装 SAF 给的
- * `ParcelFileDescriptor` 的 fd —— 后者意味着**大包不必先复制一份到临时目录**。
+ * [FileChannel] 随机访问源。也能直接包装 SAF 给的 `ParcelFileDescriptor` 的 fd
+ * —— 后者意味着**大包不必先复制一份到临时目录**。
  */
 internal class ChannelByteSource(
     private val channel: FileChannel,

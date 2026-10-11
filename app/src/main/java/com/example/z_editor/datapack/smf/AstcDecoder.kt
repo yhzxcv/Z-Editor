@@ -2,11 +2,7 @@ package com.example.z_editor.datapack.smf
 
 import kotlin.math.floor
 
-/**
- * Pure-Kotlin port of the ASTC LDR/HDR block decoder in `astc_t2d.cpp` (itself a port of the
- * `astc_dec` / `astcenc` reference decoder).
- *
- */
+/** Pure-Kotlin port of the ASTC LDR/HDR block decoder in `astc_t2d.cpp` (itself a port of `astc_dec` / `astcenc`). */
 object AstcDecoder {
 
     /** Opaque black, used for block modes we refuse to decode. */
@@ -52,17 +48,9 @@ object AstcDecoder {
     /**
      * `getbits`: read [len] bits at absolute bit position [bit] of the block at [off].
      *
-     * [bit] is normally inside the block, but the reference also hands it negative positions: a
-     * weight grid whose payload overflows the 128-bit budget makes `decode_intseq` walk backwards
-     * past the start of the block, and `buf + bit / 8` then reads into the tail of the previous
-     * block. Such blocks are invalid to begin with - a real encoder never emits one - but the
-     * reference still produces output for them, so the behaviour is reproduced here: the bytes in
-     * front of the block are still inside the payload, and reads before the start of the image
-     * yield zero (the reference would read whatever the allocator left there).
-     *
-     * Two details matter for matching. C truncates `bit / 8` toward zero, so -1..-7 stay inside
-     * the block itself at `buf + 0`. And the reference compiler evaluates the shift count
-     * `bit % 8` as the *non-negative* remainder, i.e. `bit & 7`. Both are matched exactly below.
+     * The reference hands it negative positions when a weight grid overflows the 128-bit budget:
+     * C truncates `bit / 8` toward zero (so -1..-7 stay inside the block) and evaluates `bit % 8`
+     * as `bit & 7`. Both are matched below; reads before the start of the image yield zero.
      */
     private fun getBits(data: ByteArray, off: Int, bit: Int, len: Int): Int {
         if (len <= 0) return 0
@@ -109,7 +97,7 @@ object AstcDecoder {
         if (v[ia] and 0x20 != 0) v[ia] -= 0x40
     }
 
-    // ------------------------------------------------------------------ endpoints
+    // ---- endpoints ----
 
     private fun setEndpoint(
         ep: IntArray, b: Int,
@@ -161,7 +149,7 @@ object AstcDecoder {
         ep[b + 4] = clampHdr(r2); ep[b + 5] = clampHdr(g2); ep[b + 6] = clampHdr(b2); ep[b + 7] = clampHdr(a2)
     }
 
-    // ------------------------------------------------------------------ color selection
+    // ---- color selection ----
 
     private fun selectColor(v0: Int, v1: Int, weight: Int): Int {
         val t = (((((v0 shl 8) or v0) * (64 - weight) + ((v1 shl 8) or v1) * weight + 32) shr 6) * 255 + 32768)
@@ -169,8 +157,8 @@ object AstcDecoder {
     }
 
     /**
-     * IEEE half -> float, the classic branchless FK20 conversion. `twoW` is compared as an
-     * *unsigned* 32-bit value in C, so bias the signed comparison instead of using `<` directly.
+     * IEEE half -> float (branchless FK20). `twoW` is compared as *unsigned* 32-bit in C, so the
+     * signed comparison below is biased on purpose rather than using `<` directly.
      */
     private fun fp16ToF32(h: Int): Float {
         val w = h shl 16
@@ -211,7 +199,7 @@ object AstcDecoder {
     private fun select(isHdr: Boolean, v0: Int, v1: Int, weight: Int): Int =
         if (isHdr) selectColorHdr(v0, v1, weight) else selectColor(v0, v1, weight)
 
-    // ------------------------------------------------------------------ int sequences
+    // ---- int sequences ----
 
     /**
      * `decode_intseq`: unpacks [count] values from the block into `outBits` / `outNonbits`.
@@ -300,7 +288,7 @@ object AstcDecoder {
         }
     }
 
-    // ------------------------------------------------------------------ block header
+    // ---- block header ----
 
     private fun decodeBlockParams(data: ByteArray, off: Int, s: Scratch) {
         val b0 = byteAt(data, off)
@@ -439,16 +427,13 @@ object AstcDecoder {
             s.stickyCemRange = s.cemRange
         } else {
             // No CEM range fits the 128-bit budget. The reference reads `block_data->cem_range`
-            // uninitialised here, and because `BlockData` is a stack local at a fixed address in
-            // the per-block loop, the slot holds the value written by the previous block that did
-            // find a range. Reproduce that: reuse the last chosen range (0 before the first block
-            // of the image). The index is clamped so a stray value can never index the tables
-            // out of bounds.
+            // uninitialised here, so it keeps the previous block's value (BlockData is a stack local
+            // at a fixed address). Reproduce that: reuse the last chosen range, clamped to the tables.
             s.cemRange = s.stickyCemRange
         }
     }
 
-    // ------------------------------------------------------------------ endpoints
+    // ---- endpoints ----
 
     private fun decodeEndpointsHdr7(ep: IntArray, b: Int, v: IntArray, vi: Int) {
         val modeval = ((v[vi + 2] shr 4 and 0x8) or (v[vi + 1] shr 5 and 0x4) or (v[vi] shr 6))
@@ -468,7 +453,6 @@ object AstcDecoder {
         var c1 = v[vi + 1] and 0x1f
         var c2 = v[vi + 2] and 0x1f
         var c3 = v[vi + 3] and 0x1f
-        val w0 = v[vi]
         val w1 = v[vi + 1]
         val w2 = v[vi + 2]
         val w3 = v[vi + 3]
@@ -552,10 +536,9 @@ object AstcDecoder {
         var vd0: Int
         var vd1: Int
 
-        // The reference declares `int16_t vd0, vd1`, so `vd0 |= 0xff80` sign-extends through a
-        // 16-bit truncation and lands on -128, not on +0xff80. Since the mask covers all bits
-        // above the value, `x | 0xff80` is exactly `x - 0x80` in 16-bit land; same for 0xffc0 and
-        // 0xffe0. Using `or` here would keep the value positive and corrupt every HDR-11 endpoint.
+        // The reference declares `int16_t vd0, vd1`, so `vd0 |= 0xff80` sign-extends through 16-bit
+        // truncation to -128, i.e. it is `x - 0x80`. Using `or` here would keep it positive and
+        // corrupt every HDR-11 endpoint. Same for 0xffc0 / 0xffe0.
         when (mode) {
             0, 2 -> {
                 vd0 = v[vi + 4] and 0x7f
@@ -855,7 +838,7 @@ object AstcDecoder {
         }
     }
 
-    // ------------------------------------------------------------------ weights
+    // ---- weights ----
 
     private fun decodeWeights(data: ByteArray, off: Int, s: Scratch) {
         val seq = s.seqBits
@@ -865,8 +848,8 @@ object AstcDecoder {
         val pA = WEIGHT_PREC_TABLE_A[s.weightRange]
         val pB = WEIGHT_PREC_TABLE_B[s.weightRange]
 
-        // C zero-initialises the whole wv[] array; the interpolation below can read a few entries
-        // past weight_num, so clear the full reachable window up front.
+        // C zero-initialises the whole wv[] array and the interpolation below can read a few
+        // entries past weight_num, so clear the full reachable window up front.
         val wvUsed = minOf(wv.size, (s.w * s.h + s.w + 2) * 2)
         wv.fill(0, 0, wvUsed)
 
@@ -944,7 +927,7 @@ object AstcDecoder {
         }
     }
 
-    // ------------------------------------------------------------------ partitions
+    // ---- partitions ----
 
     private fun selectPartition(data: ByteArray, off: Int, s: Scratch) {
         val smallBlock = s.bw * s.bh < 31
@@ -1006,7 +989,7 @@ object AstcDecoder {
         }
     }
 
-    // ------------------------------------------------------------------ color application
+    // ---- color application ----
 
     private fun applicateColor(s: Scratch, out: IntArray) {
         val ep = s.endpoints
@@ -1066,7 +1049,7 @@ object AstcDecoder {
         }
     }
 
-    // ------------------------------------------------------------------ entry points
+    // ---- entry points ----
 
     private fun decodeBlock(data: ByteArray, off: Int, bw: Int, bh: Int, s: Scratch, out: IntArray) {
         val n = bw * bh
@@ -1106,10 +1089,7 @@ object AstcDecoder {
         applicateColor(s, out)
     }
 
-    /**
-     * `copy_block_buffer`: blit the decoded block into [image], clipping at the right and bottom
-     * edges.
-     */
+    /** `copy_block_buffer`: blit the decoded block into `image`, clipping at the right/bottom edges. */
     private fun copyBlock(
         bx: Int, by: Int, w: Int, h: Int, bw: Int, bh: Int, buffer: IntArray, image: IntArray
     ) {
@@ -1155,12 +1135,12 @@ object AstcDecoder {
         return out
     }
 
-    // ------------------------------------------------------------------ per-block scratch
+    // ---- per-block scratch ----
 
     /**
-     * Reusable per-block state. Allocated once per [decode] call so the inner loop never
-     * allocates. Arrays are sized for the worst case the header can legally request (a 12x12
-     * weight grid), not just our 5x5/6x6 footprints, so malformed headers cannot run off the end.
+     * Reusable per-block state, allocated once per `decode` so the inner loop never allocates.
+     * Arrays are sized for the worst case a header can legally request (a 12x12 weight grid),
+     * not just our 5x5/6x6 footprints, so malformed headers cannot run off the end.
      */
     private class Scratch {
         var bw = 0
@@ -1188,7 +1168,7 @@ object AstcDecoder {
         val ps = IntArray(4) // dual-plane channel mapping, rebuilt per block
     }
 
-    // ------------------------------------------------------------------ tables
+    // ---- tables ----
 
     private val MT = intArrayOf(0, 2, 4, 5, 7)
     private val MQ = intArrayOf(0, 3, 5)

@@ -10,26 +10,16 @@ import java.io.File
 import kotlin.math.roundToInt
 
 /**
- * PAM 预览的 Android 侧编排：把三份输入（PAM / 图集目录 / RTON 清单）变成「可画的帧」。
+ * PAM 预览的 Android 侧编排：把 PAM / 图集目录 / RTON 清单变成「可画的帧」。
  *
- * 与 `PamTimeline`（纯算法）、`PamAssets`（纯算法）分工：本类才碰 Android
- * （`Bitmap` / `BitmapFactory` / `Log`），因为单测配置没有
- * `testOptions { isReturnDefaultValues = true }`，一调 Android stub 就抛 `not mocked`。
- * 形态照 `AtlasSplitRunner`。
+ * 只有本类碰 Android（`Bitmap` / `BitmapFactory` / `Log`）：单测没开 `isReturnDefaultValues`，
+ * 一调 Android stub 就抛 `not mocked`，故 `PamTimeline` / `PamAssets` 保持纯算法。形态照 `AtlasSplitRunner`。
  *
- * **内存**（4096×4096 图集下从前会直接 OOM）。三份开销，分别由下面两道各压一份：
- *
- *  1. **载入期"所有部件的像素同时活着"** —— [PamAssets.resolve] 走流式回调，裁一张就转一张
- *     位图，那个 `IntArray` 随即失去引用。于是这份从 Σ裁片 变成 1 张裁片。
- *  2. **播放期常驻位图** —— 位图要留到预览关掉为止，这是**播放时**真正吃内存的那份。按
- *     `PamAssets.previewScale` 的全局系数缩小（像素预算 + 取景框长边两道上限）；系数为 1.0
- *     时输出与从前逐像素一致。
- *  3. **单张图集本身** —— PTX 只能整张解（4096² = 67 MB），PNG 还要多一份 `Bitmap`。
- *
- * 注意 1 与 2 的**峰值**是持平的：`Bitmap.createBitmap` 是拷贝，所以从前那份"裁片"在建成
- * 位图之前一直活着，峰值为 `图集 + Σ裁片`；现在换成 `图集 + Σ位图`。真正让峰值掉下来的是 2
- * （把 Σ位图 压到像素预算以内）。3 才是剩下的大头，要按块区域解码才消得掉 —— ASTC 无行填充、
- * 块行连续，理论上可行，见 `AtlasSplitter.inferAstcBlock` 那条精确相等的判据。
+ * 内存分三份（4096² 图集下从前直接 OOM）：1）载入期部件像素 —— [PamAssets.resolve] 走流式回调，
+ * 由 Σ裁片 压到 1 张裁片；2）播放期常驻位图 —— 按 `PamAssets.previewScale` 全局系数缩小，
+ * 系数 1.0 时输出与从前逐像素一致；3）单张图集本身（PTX 只能整张解，4096² = 67 MB）。
+ * 1 与 2 的**峰值持平**（`Bitmap.createBitmap` 是拷贝），真正压下来的只有 2；3 要按块区域解码
+ * 才消得掉 —— ASTC 块行连续，理论上可行。
  */
 object PamPreviewRunner {
 
@@ -47,12 +37,9 @@ object PamPreviewRunner {
         val pam: PamInfo,
         /** `PamInfo.image` 下标 -> 位图。调用方用完必须调 [close]。 */
         val images: Map<Int, Bitmap>,
-        /** 要播的那条时间线 —— **永远是主时间线**（见 `PamTimeline.mainTimeline`）。 */
+        /** 要播的时间线 —— **永远是主时间线**。 */
         val timeline: PamTimeline.SpriteRef,
-        /**
-         * [timeline] 所有帧的绘制范围并集：预览照它等比缩放居中，内容才不会被裁掉。
-         * 一帧都画不出东西时为 null（那时走 `PreviewTransform` 的兜底正方）。
-         */
+        /** [timeline] 所有帧绘制范围的并集：预览照它等比缩放居中，才不会被裁掉；一帧都画不出时为 null。 */
         val bounds: PamTimeline.Bounds?,
         val skippedPlaceholders: Int,
         /** 失败明细；**已由 [PamAssets] 截到 20 条**，这里不再截一遍。 */
@@ -76,8 +63,7 @@ object PamPreviewRunner {
      * @param key `datapack_prefs` 里的 `encryption_key`，与批量转换、图集拆分共用同一份
      */
     fun load(input: Input, key: String?): LoadResult {
-        // 分阶段计时：实机"加载非常久"到底卡在哪一段，只有 logcat 能回答 —— 桌面 JVM 上没有
-        // .PTX 样本，ASTC 解码那段本地量不出来。四个阶段各记一次，最后打一行。
+        // 分阶段计时：桌面 JVM 没有 .PTX 样本、ASTC 解码量不出来，"加载久卡在哪段"只有实机 logcat 能答。
         val t0 = System.nanoTime()
         val pamBytes = try {
             input.pamFile.readBytes()
@@ -94,16 +80,12 @@ object PamPreviewRunner {
         }
         val tParse = System.nanoTime()
 
-        // 预览**只播主时间线**（用户 2026-10-11 定的）：sprite 表里其余条目是 Flash 符号库的
-        // 零件，单独播没有意义，所以载入期只要这一条。实测 565 份样本全都有主时间线，
-        // 没有的那种是残缺导出，与其退回播零件，不如直说。
+        // 预览**只播主时间线**（2026-10-11 定）：其余 sprite 是 Flash 符号库零件，单独播无意义。
+        // 实测 565 份样本都有主时间线，没有的是残缺导出。
         val timeline = PamTimeline.mainTimeline(pam)
             ?: return LoadResult.Failed("这份 PAM 没有主时间线（只有符号库零件），没有可播放的动画")
 
-        // 取景框要在载入时一次算好：放进合成里每帧重算会直接把播放卡死。从前这里对**每条**
-        // 候选时间线都要跑一遍（那是"载入非常久"的头号开销），现在只剩主时间线这一份。
-        // 现已改走 `PamTimeline.replay` 推进式重放，见 `PamTimeline.bounds` 的注释。
-        // 只管几何、不碰图集，所以放在加载图集之前。
+        // 取景框载入时一次算好（放进合成里每帧重算会把播放卡死），只管几何、不碰图集，故放在加载图集之前。
         val bounds = PamTimeline.bounds(pam, timeline.index, includeDeclaredCanvas = true)
         val tBounds = System.nanoTime()
 
@@ -127,20 +109,15 @@ object PamPreviewRunner {
         }
         val tPlan = System.nanoTime()
 
-        // 限分辨率：部件位图要常驻到预览关掉为止，4096² 图集切出来的几十个部件按原尺寸全留着
-        // 就是几百 MB。取景框就是主时间线那一个 —— 系数必须**全局唯一**，因为 `images`
-        // 是按 image 下标共享的，逐帧各缩一个系数会让同一张图有两个尺寸。
+        // 限分辨率：位图常驻到预览关掉为止，几十个部件按原尺寸全留就是几百 MB。系数必须**全局唯一**
+        // —— `images` 按 image 下标共享，逐帧各缩一个系数会让同一张图有两个尺寸。
         val imageScale = PamAssets.previewScale(pam, bounds?.width ?: 0.0, bounds?.height ?: 0.0)
 
-        // 流式：`PamAssets` 裁好一张就回调一张，这里立刻转成位图，那个 `IntArray` 随即失去引用。
-        // 于是"所有部件的**像素**同时活着"那份内存消失（图集本身仍在，见类注释）。
+        // 流式：裁好一张回调一张、立刻转位图，`IntArray` 随即失去引用（"所有部件像素同时活着"那份内存消失）。
+        // `PamAssets` 交出来的图已是目标尺寸（各档裁切矩形已统一缩到标称尺寸），直接建位图即可。
         //
-        // `PamAssets` 交出来的图**已经是目标尺寸**（它负责把 RTON 各档裁出的矩形统一缩到
-        // 标称尺寸，见 PamAssets.rescale），所以这里直接建位图。
-        //
-        // 早先这里有一道 `w * h != px.size` 的严格相等守卫，因为 PAM 记的是 1200 基准档的
-        // 标称尺寸、而裁切矩形是「标称 × 档位/1200」，非 1200 档必然不等 —— 于是部件被一个个
-        // 丢掉，实机上就是"缺胳膊少腿、腿接不上"。守卫已删，别再加回来。
+        // 别再加回 `w * h != px.size` 的严格相等守卫：PAM 记的是 1200 基准档标称尺寸、非 1200 档
+        // 必然不等，加了会逐个丢弃部件（实机"缺胳膊少腿、腿接不上"）。守卫已删。
         val bitmaps = HashMap<Int, Bitmap>()
         val assets = PamAssets.resolve(
             pam = pam,
@@ -156,8 +133,7 @@ object PamPreviewRunner {
             },
         )
 
-        // 实机冒烟时从 logcat 里就能看出哪一份开销是大头：常驻位图（限分辨率管这份）对
-        // 最大单张图集的瞬时缓冲（要区域解码才压得下去，见类注释 3）。
+        // logcat 里能看出哪份开销是大头：常驻位图（限分辨率管这份）vs 最大单张图集的瞬时缓冲。
         val tAssets = System.nanoTime()
         val pixels = bitmaps.values.sumOf { it.width.toLong() * it.height }
         val biggestAtlas = plan.atlases.values.maxOfOrNull { it.width.toLong() * it.height } ?: 0L
@@ -212,10 +188,8 @@ object PamPreviewRunner {
     // ---- 图集解码 ----
 
     /**
-     * 把一张图集**整张**解成 ARGB（行主序）。
-     *
-     * 刻意不和 `AtlasSplitRunner` 内部那份 `loadAtlas` 复用：那份为了省一次拷贝会保留
-     * `Bitmap` 本体（`.png` 时），这份统一只交回 `IntArray`，关注点不同，各自写清楚更好。
+     * 把一张图集整张解成 ARGB（行主序）。刻意不与 `AtlasSplitRunner` 内部那份复用：那份为省一次
+     * 拷贝会保留 `Bitmap` 本体，这份统一只交回 `IntArray`。
      */
     private fun decodeAtlas(file: File, atlas: AtlasSplitter.Atlas): IntArray? = try {
         if (file.extension.equals("png", ignoreCase = true)) {
@@ -231,8 +205,7 @@ object PamPreviewRunner {
     private fun decodePng(file: File, atlas: AtlasSplitter.Atlas): IntArray? {
         val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return null
         try {
-            // PNG 头自带宽高，与 RTON 自报的尺寸核对：对不上说明配对错了图集，
-            // 与其按错尺寸裁出一堆烂图，不如直接判这张图集加载失败。
+            // PNG 头自带宽高，与 RTON 自报的尺寸核对：对不上说明配对错了图集，直接判该图集加载失败。
             if (bmp.width != atlas.width || bmp.height != atlas.height) {
                 Log.w(
                     TAG,
@@ -264,8 +237,7 @@ object PamPreviewRunner {
         val info = PtxDecoder.PtxInfo(
             width = atlas.width,
             height = atlas.height,
-            // PtxDecoder.decode 只吃 width/height/format，不校验 check；
-            // 解包后 PTX_INFO 表已丢失，就地按定义合成即可。
+            // PtxDecoder.decode 只吃 width/height/format、不校验 check；解包后 PTX_INFO 已丢失，按定义合成即可。
             check = atlas.width * 16 / bw,
             format = if (bw == 5) PtxDecoder.FMT_ASTC_5x5 else PtxDecoder.FMT_ASTC_6x6,
             alphaSize = 0,

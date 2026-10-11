@@ -5,18 +5,16 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 
 /**
- * PAM 二进制解码（纯 Kotlin / JVM 可测，无 Android 依赖）。
+ * PAM 二进制解码（纯 JVM 可测）。
  *
- * 格式：magic `0xBAF01954` + i32 版本 + 全局头 + 图集表 + 精灵表 + 帧表。
- * 帧记录是 **flag 驱动的变长结构**，`AddsInfo` / `MovesInfo` 的标志字还写在记录
- * 最前面、数值却是读完才知道（写的时候要回填）。完整规格见
- * `C:\Users\Y\.claude\plans\lexical-skipping-nebula.md`。
+ * 格式：magic `0xBAF01954` + i32 版本 + 全局头 + 图集表 + 精灵表 + 帧表。帧记录是 **flag 驱动的
+ * 变长结构**，`AddsInfo` / `MovesInfo` 的标志字写在记录最前面、数值读完才知道（写时要回填）。
+ * 完整规格见 `C:\Users\Y\.claude\plans\lexical-skipping-nebula.md`。
  *
- * 只支持 **v4–v6**：v1–v3 的 `ImageInfo` 旋转用的是另一套编码（`acos`/`sin` 反推），
- * 且 PvZ2 用不到，明确报错好过默默解错。
+ * 只支持 **v4–v6**：v1–v3 的 `ImageInfo` 旋转是另一套编码（`acos`/`sin` 反推）且 PvZ2 用不到。
  *
- * 所有越界都抛 [IllegalArgumentException] 并带字节偏移 —— 宁可报错，绝不静默错位
- * （错位会让后面的字段全部读到垃圾值，最后写出一个能过编译、游戏读不懂的文件）。
+ * 所有越界都抛 [IllegalArgumentException] 并带字节偏移 —— 宁可报错，绝不静默错位（错位会让后面
+ * 的字段全读到垃圾值，最后写出一个能过编译、游戏读不懂的文件）。
  */
 object PamBinaryReader {
 
@@ -55,9 +53,8 @@ object PamBinaryReader {
         val hasMain = c.u8("主精灵存在位") != 0
         val mainSprite = if (hasMain) readSprite(c, version) else null
 
-        // 帧表读完必须刚好到底：多出来的字节说明上面某处读少了（flag 位判断错、
-        // 漏读一个字段……），此时我们已经交出一个**看着正常、实则缺胳膊少腿**的模型。
-        // 实测 565 个真文件全部刚好到底，所以这里宁可报错。
+        // 帧表读完必须刚好到底：多出的字节说明上面读少了（flag 判断错/漏读字段）而模型"看着正常、
+        // 实则残缺"。实测 565 个真文件全部刚好到底，故宁可报错。
         require(c.pos == data.size) {
             "PAM 解析到第 ${c.pos} 字节就结束了，但文件有 ${data.size} 字节 —— 尾部多出 ${data.size - c.pos} 字节，" +
                 "说明结构解析错位（多半是某个标志位的载荷长度判断有误）"
@@ -98,8 +95,7 @@ object PamBinaryReader {
         val description = if (version >= 6) c.string16("精灵描述") else null
         val frameRate = c.i32("精灵帧率") / 65536.0
         val framesCount = c.count16("帧数")
-        // v>=5 磁盘上是三个 i16：[帧数][work_area 起点][起点+帧数-1]；
-        // 第三个可由前两个推出，读完即弃（已实测 471/471 成立）
+        // v>=5 磁盘上是三个 i16，第三个 = 起点+帧数-1、可由前两个推出，读完即弃（实测 471/471）
         val workAreaStart = if (version >= 5) c.i16("work_area 起点") else 0
         if (version >= 5) c.i16("work_area 终点")
         val frames = List(framesCount) { readFrame(c, version) }
@@ -145,12 +141,9 @@ object PamBinaryReader {
         var resource = c.u8("append.resource")
         if (version >= 6 && resource == 0xFF) resource = c.i16("append.resource(长)")
 
-        // 先按**磁盘顺序**读进局部变量，再拼装对象。
-        //
-        // 别图省事把它们塞进 PamAdd(...) 的具名参数里：Kotlin 是按**书写顺序**求值的，
-        // 而这里巧的是 `name` 在参数表里排在 `preload_frames` 前面。一旦写成具名参数，
-        // 就会先去读名字、再去读 preload，整条记录当场错位。真样本里没有一个同时置了
-        // 这两个位，所以往返测试 565/565 全绿也照样漏掉 —— 是夹具把它揪出来的。
+        // 先按**磁盘顺序**读进局部变量、再拼装对象。别塞进 PamAdd(...) 的具名参数：Kotlin 按
+        // **书写顺序**求值，而 `name` 在参数表里排在 `preload_frames` 前，会先读名字再读 preload、
+        // 整条记录当场错位。真样本没有一个同时置这两位，565/565 往返全绿也照漏 —— 夹具揪出来的。
         val preloadFrames = if (flags and A_PRELOAD != 0) c.i16("append.preload_frames") else 0
         val name = if (flags and A_NAME != 0) c.string16("append.name") else null
         val timescale = if (flags and A_TIMESCALE != 0) c.i32("append.timescale") / 65536.0 else 1.0
@@ -297,10 +290,8 @@ private class Cursor(private val d: ByteArray) {
     }
 
     /**
-     * u16 长度前缀的 UTF-8 字符串。
-     *
-     * 用**严格**解码器：遇到非法字节宁可报错，也不让替换字符（U+FFFD）悄悄进来 ——
-     * 那样回写时字节数会变，逐字节往返就废了。
+     * u16 长度前缀的 UTF-8 字符串。用**严格**解码器：非法字节宁可报错，否则替换字符 U+FFFD
+     * 会让回写时字节数变化、逐字节往返报废。
      */
     fun string16(what: String): String {
         val n = u16("$what 长度")

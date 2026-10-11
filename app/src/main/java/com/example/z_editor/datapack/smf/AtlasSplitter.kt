@@ -6,22 +6,12 @@ import java.io.File
 /**
  * 图集拆分（纯 Kotlin / JVM 可测，无 Android 依赖）。
  *
- * 解包产物里 `PROPERTIES/RESOURCES*.RTON` 记录了每张图片在图集上的矩形，
- * `ATLASES/` 下的 `.PTX` 是图集本体（ASTC 5x5/6x6），本类负责把两者对上并拆出独立图片。
+ * 把 `PROPERTIES/RESOURCES*.RTON` 记录的矩形与 `ATLASES/` 下的 `.PTX`（ASTC 5x5/6x6）对上：
+ * Image --(parent)--> 图集 id --(path.last())--> ATLASES/<NAME> --> 解码 --> 裁 (ax,ay,aw,ah)。
+ * 叫「图片」不叫「精灵」：这些资源在 RTON 里类型就是 `Image`，多为 UI 图/背景/图标。
+ * 已在 dark 包 929/929、dynamic 包 867/867 全量验证。
  *
- * 用「图片」而不是「精灵」：这些资源在 RTON 里的类型就是 `Image`，绝大多数是 UI 图、
- * 背景、图标，不是会动的精灵。类型名与 RTON 保持一致（[Image] ↔ `type: "Image"`）。
- *
- * 配方链条：
- * ```
- * Image 资源 --(parent)--> 图集资源 id --(path.last())--> ATLASES/<NAME>
- *     --> 解码 --> 裁 (ax, ay, aw, ah) --> 独立图片
- * ```
- *
- * 已在 dark 包（929/929）与 dynamic 包（867/867）上全量验证。
- *
- * 本类只管「算」：解析 RTON 得到 [Plan]、反推块尺寸、裁剪像素。解码与落盘在
- * `AtlasSplitRunner`（那边才碰 Android）。
+ * 本类只管「算」（解析 RTON、反推块尺寸、裁剪像素），解码与落盘在 `AtlasSplitRunner`。
  */
 object AtlasSplitter {
 
@@ -44,13 +34,7 @@ object AtlasSplitter {
         val height: Int,
     )
 
-    /**
-     * 拆分计划：把 RTON 里的资源摊平、去重、按图集归好组。
-     *
-     * @param atlases  图集 id -> 图集
-     * @param byAtlas  图集 id -> 挂在这张图集下的图片（[orphans] 已排除）
-     * @param orphans  `parent` 指向的 id 不是图集的图片——正常包应为空
-     */
+    /** 拆分计划：摊平去重后的资源按图集归好组；`orphans` 是 `parent` 不是图集的图片，正常包应为空。 */
     data class Plan(
         val atlases: Map<String, Atlas>,
         val byAtlas: Map<String, List<Image>>,
@@ -65,10 +49,8 @@ object AtlasSplitter {
     private val MAGIC = byteArrayOf('R'.code.toByte(), 'T'.code.toByte(), 'O'.code.toByte(), 'N'.code.toByte())
 
     /**
-     * 是否为明文 RTON（而非加密 RTON 或别的文件）。
-     *
-     * 必须在调 [RtonParser.parse] 之前判：那边对非 RTON magic **静默返回空 map**
-     * （见 `RtonParser.parse`），不判就会把「加密 RTON」表现成「解析出 0 张图片」的假成功。
+     * 是否为明文 RTON（而非加密 RTON 或别的文件）。必须在 `RtonParser.parse` 之前判：
+     * 那边对非 RTON magic **静默返回空 map**，不判就会把「加密 RTON」表现成「解析出 0 张图片」的假成功。
      */
     fun isPlainRton(bytes: ByteArray): Boolean {
         if (bytes.size < MAGIC.size) return false
@@ -76,11 +58,7 @@ object AtlasSplitter {
         return true
     }
 
-    /**
-     * 解析 RTON 字节为拆分计划。
-     *
-     * @throws IllegalArgumentException 不是明文 RTON（调用方应先解密）
-     */
+    /** 解析 RTON 字节为拆分计划；不是明文 RTON 时抛 IllegalArgumentException（调用方应先解密）。 */
     fun plan(rtonBytes: ByteArray): Plan {
         require(isPlainRton(rtonBytes)) {
             val head = rtonBytes.take(4).joinToString(" ") { "%02X".format(it) }
@@ -89,17 +67,10 @@ object AtlasSplitter {
         return planFromRoot(RtonParser.parse(rtonBytes))
     }
 
-    /**
-     * 从已解析的 RTON 根对象建计划。
-     *
-     * 与 [plan] 拆开是为了可测：测试用 map 字面量直接构造输入，
-     * 就能精确命中「跟进 subgroups / 按 id 去重 / 区分图集与图片」这三处最易错的逻辑，
-     * 无需在仓库里入库任何游戏数据。
-     */
+    /** 从已解析的 RTON 根对象建计划；与 `plan` 拆开是为了能用 map 字面量直接单测。 */
     internal fun planFromRoot(root: Map<String, Any?>): Plan {
         // ---- 1. 摊平 resources，按 id 去重 ----
-        // groups[].subgroups[] 是「对别的 group 的引用」，目标 group 本身也在顶层 groups 里；
-        // 仍显式跟进（带 visited 防环），以免将来出现嵌套布局时漏收。
+        // subgroups 是「对别的 group 的引用」（目标也在顶层 groups 里），仍显式跟进并带 visited 防环。
         val groups = root["groups"] as? List<*> ?: emptyList<Any?>()
         val groupById = HashMap<String, Map<*, *>>()
         for (g in groups) {
@@ -108,8 +79,7 @@ object AtlasSplitter {
             groupById[gid] = gm
         }
 
-        // 同一资源在 RTON 里会被重复引用约 2 次（dark 2002→1002，dynamic 9342→8421），
-        // 必须去重，否则图片数翻倍。
+        // 同一资源会被重复引用约 2 次（dark 2002→1002，dynamic 9342→8421），不去重图片数翻倍。
         val flat = LinkedHashMap<String, Map<*, *>>()
         val visitedGroups = HashSet<String>()
 
@@ -135,8 +105,7 @@ object AtlasSplitter {
         }
 
         // ---- 2. 分类 ----
-        // 图片 = 带 ax 的条目；图集 = atlas 为真的条目（不带 ax）。
-        // 不靠 `type` 区分——图集条目的 type 也是 Image。
+        // 图片 = 带 ax 的条目，图集 = atlas 为 true 的条目；不能靠 `type` 区分（图集条目的 type 也是 Image）。
         val images = ArrayList<Image>()
         val atlases = LinkedHashMap<String, Atlas>()
 
@@ -183,11 +152,9 @@ object AtlasSplitter {
     private val ASTC_CANDIDATES = listOf(5 to 5, 6 to 6)
 
     /**
-     * 扫描图集目录：小写文件名（无扩展名）-> 文件。
-     *
-     * 同时收 `.ptx` 与 `.png`——`SmfUnpacker` 的 `convertPtxToPng` 会把 `ATLASES/` 下的每张 `.PTX`
-     * 也转成 `.png`，两个开关可能同时开。**同名时 `.png` 优先**：PNG 头自带宽高，
-     * 免去反推 ASTC 块尺寸，也绕开 1×1 纹理两种块尺寸算出同样字节数的歧义。
+     * 扫描图集目录：小写文件名（无扩展名）-> 文件，`.ptx` 与 `.png` 都收。
+     * 同名时 **`.png` 优先**：PNG 头自带宽高，免去反推块尺寸，
+     * 也绕开 1×1 纹理两种块尺寸算出同样字节数的歧义。
      */
     fun scanAtlasDir(dir: File): Map<String, File> {
         val out = HashMap<String, File>()
@@ -203,10 +170,9 @@ object AtlasSplitter {
     }
 
     /**
-     * 从 (RTON 宽, RTON 高, 文件大小) 反推 ASTC 块尺寸。
+     * 从 (RTON 宽, RTON 高, 文件大小) 反推 ASTC 块尺寸：`ceil(w/bw) * ceil(h/bh) * 16 == fileSize`。
      *
-     * `ATLASES/` 下的 `.PTX` **没有 PTX 头**，前 32 字节就是图像数据，解包后 `PTX_INFO` 表也已丢失，
-     * 所以只能这样反推：`ceil(w/bw) * ceil(h/bh) * 16 == fileSize`。
+     * `ATLASES/` 下的 `.PTX` **没有 PTX 头**（前 32 字节就是图像数据），解包后 `PTX_INFO` 表也已丢失，只能这样反推。
      *
      * @return `(bw, bh)`，两种都不匹配时返回 null（说明不是 ASTC 或尺寸对不上）
      */
@@ -221,7 +187,7 @@ object AtlasSplitter {
 
     // ---- 裁剪 ----
 
-    /** 矩形是否落在图集内且非退化。用于拆分前的体检，避免跑到一半才失败。 */
+    /** 矩形是否落在图集内且非退化（拆分前体检用）。 */
     fun isRectInBounds(s: Image, atlas: Atlas): Boolean =
         s.ax >= 0 && s.ay >= 0 && s.aw > 0 && s.ah > 0 &&
             s.ax + s.aw <= atlas.width && s.ay + s.ah <= atlas.height

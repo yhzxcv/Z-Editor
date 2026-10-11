@@ -22,7 +22,6 @@ import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
@@ -53,7 +52,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.z_editor.datapack.pam.PamBinaryReader
@@ -82,12 +80,10 @@ private const val MAX_JSON_INPUT = 64L * 1024 * 1024
 
 /**
  * PAM ↔ JSON（独立工具页）。
-
  *
- * 产物一律写在**源文件旁边**（重名加 `~`），本页不管回包 —— 要打进包里请用
+ * 产物一律写在**源文件旁边**（重名加 `~`）；本页不管回包 —— 要打进包里请用
  * 「数据包文件管理」页把产物搬进补丁目录并改成与包内条目一致的文件名。
- *
- * 只做格式转换，不渲染、不拆图 —— 渲染成帧另开（需要接 RTON 图集链）。
+ * 只做格式转换，不渲染、不拆图（渲染成帧另见「动画预览」页，需接 RTON 图集链）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -112,7 +108,7 @@ fun PamConvertScreen(onBack: () -> Unit) {
 
     val busy = isScanning || isConverting
 
-    // 跑动中不给走：任务跑在页面的 scope 上，走了就既没结果也没提示
+    // 跑动中不给走：任务跑在页面 scope 上，走了既没结果也没提示
     BusyBackHandler(
         busy = busy,
         busyMessage = if (isConverting) "转换中，完成前无法返回" else "扫描中，完成前无法返回",
@@ -153,8 +149,8 @@ fun PamConvertScreen(onBack: () -> Unit) {
             result.fold(
                 onSuccess = {
                     scan = it
-                    // 与「批量文件格式转换」页「方向永不自动选」不同：这里的嗅探是
-                    // 内容级的（magic / `{`），可靠，所以预选；仍允许手动改。
+                    // 与「批量文件格式转换」页「方向永不自动选」不同：这里嗅探是内容级的
+                    //（magic / `{`），可靠，所以预选；仍允许手动改。
                     direction = it.suggestedDirection()
                     pathError = null
                 },
@@ -211,8 +207,8 @@ fun PamConvertScreen(onBack: () -> Unit) {
                 navigationIcon = {
                     IconButton(
                         onClick = handleBack,
-                        // 跟下面的 enabled 一起压 alpha 才看得出灰：Icon 写死了 tint，
-                        // 光靠 enabled=false 压不动它。
+                        // 与 enabled 一起压 alpha 才看得出灰：Icon 写死了 tint，光靠 enabled=false
+                        // 压不动它。
                         modifier = Modifier.alpha(if (busy) DISABLED_ALPHA else 1f),
                         enabled = !busy
                     ) {
@@ -294,7 +290,7 @@ fun PamConvertScreen(onBack: () -> Unit) {
                 )
             }
             item {
-                // 与上面的输入框拉开：LazyColumn 的 spacedBy 只有 8dp，按钮会显得贴在输入框上
+                // 与上面的输入框拉开：LazyColumn 的 spacedBy 只有 8dp，按钮会贴在输入框上
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = { analyze() },
@@ -372,7 +368,7 @@ fun PamConvertScreen(onBack: () -> Unit) {
                     )
                 }
                 item {
-                    // 单文件模式下即使嗅探失败也两个都可点 —— 用户有权强制指定方向；
+                    // 单文件模式下即使嗅探失败也两个都可点（用户有权强制指定方向）；
                     // 目录模式下没有对应源文件的方向就没意义，直接置灰。
                     val pamOk = !s.isDirectory || s.pamFiles.isNotEmpty()
                     val jsonOk = !s.isDirectory || s.jsonFiles.isNotEmpty()
@@ -550,17 +546,16 @@ private class Scan(
     val isDirectory: Boolean,
     val pamFiles: List<File>,
     val jsonFiles: List<File>,
-    /** 目录里既不像 PAM 也不像 JSON 的文件数。单文件模式下只会是 0 或 1。 */
+    /** 既不像 PAM 也不像 JSON 的文件数（单文件模式下只会是 0 或 1）。 */
     val unknownFiles: Int,
-    /** 单文件模式下的摘要；目录模式不解码（逐个解一遍只为展示太贵），为 null。 */
+    /** 单文件模式的摘要；目录模式不解码（逐个解一遍只为展示太贵），为 null。 */
     val summary: PamConverter.Summary?,
 ) {
     fun targetsFor(direction: PamConverter.Direction): List<File> =
         if (direction == PamConverter.Direction.PamToJson) pamFiles else jsonFiles
 
     /**
-     * 预选方向。目录模式按「谁多听谁的」；一样多或都是 0 时不给建议，
-     * 免得替用户瞎猜一个。
+     * 预选方向：目录模式按「谁多听谁的」；一样多或都是 0 时不给建议，免得替用户瞎猜一个。
      */
     fun suggestedDirection(): PamConverter.Direction? = when {
         pamFiles.size > jsonFiles.size -> PamConverter.Direction.PamToJson
@@ -580,7 +575,7 @@ private class ConvertStats(
     val succeeded: Int,
     val failed: Int,
     val bytesWritten: Long,
-    /** 第一个写出的文件，用来在结果卡里指明产物落在哪。全部失败时为 null。 */
+    /** 第一个写出的文件，用来在结果卡里指明产物落在哪；全部失败时为 null。 */
     val firstOutput: File?,
     /** 上限 [MAX_REPORTED_FAILURES] 条。 */
     val failures: List<String>,
@@ -596,8 +591,8 @@ private fun scanPath(root: File): Scan {
         val format = PamConverter.detect(sniff(root))
         val isPam = format == PamConverter.SourceFormat.Pam
         val isJson = format == PamConverter.SourceFormat.Json
-        // 解码只为取摘要 —— 让用户在点转换之前确认「转的是不是这个东西」。
-        // 解不开不算扫描失败：转换那一步会给出更具体的报错，扔在失败明细里。
+        // 解码只为取摘要，让用户在点转换之前确认「转的是不是这个东西」；解不开不算扫描
+        // 失败 —— 转换那一步会给出更具体的报错，扔在失败明细里。
         val summary = if (isPam) {
             runCatching { PamConverter.summarize(PamBinaryReader.decode(root.readBytes())) }.getOrNull()
         } else {
@@ -635,9 +630,7 @@ private fun scanPath(root: File): Scan {
 }
 
 /**
- * 读文件头用于嗅探。
- *
- * 单文件模式下 PAM 走的是 `looksLikePam`（只看 4 字节 magic），头 64 字节足够；
+ * 读文件头用于嗅探：PAM 只看 4 字节 magic，头 64 字节足够；
  * 读失败（权限、目录项损坏）当「不认识」处理，不在这里报错。
  */
 private fun sniff(f: File): ByteArray = try {
@@ -654,14 +647,10 @@ private fun inputCapFor(direction: PamConverter.Direction): Long =
     if (direction == PamConverter.Direction.PamToJson) MAX_PAM_INPUT else MAX_JSON_INPUT
 
 /**
- * 逐个转换。产物写在源文件同目录，重名加 `~`。
- *
- * 单个文件的失败不影响其余文件（与其余转换页一致），错误收进
+ * 逐个转换：产物写在源文件同目录，重名加 `~`；单个文件的失败不影响其余文件，错误收进
  * [ConvertStats.failures] 一并展示。
- *
- * 早先这里还有个「回包输出目录」参数：填了就按**原名**写进指定目录，好让
- * `SmfPacker` 的扁平回退（按 basename 匹配）能认出产物。**已去掉** ——
- * 现在是把产物用「数据包文件管理」页搬进 `patch/` 文件夹，那条路不需要转换时就写对名字。
+ * 早先还有个「回包输出目录」参数（填了就按**原名**写进指定目录，好让 `SmfPacker` 的
+ * 扁平回退认出产物）—— **已去掉**，现在改用「数据包文件管理」页把产物搬进 `patch/`。
  */
 private fun convertAll(
     targets: List<File>,
@@ -687,7 +676,7 @@ private fun convertAll(
 
             val base = src.name.substringBeforeLast('.', src.name)
             val dir = src.parentFile ?: throw IllegalArgumentException("拿不到所在目录")
-            // resolveUniqueOutputName 见到已存在的名字就加 `~`，而源文件必然存在，
+            // resolveUniqueOutputName 见重名就加 `~`，而源文件必然存在，
             // 所以这里不可能把产物写回源文件本身。
             val target = File(dir, resolveUniqueOutputName(dir, base, direction.outputExtension))
             target.writeBytes(output)
@@ -712,30 +701,7 @@ private fun convertAll(
     )
 }
 
-/**
- * 目标文件名：换扩展名，已被占用就一路加 `~`。
- *
- * 只换扩展名、不动目录 —— 与「批量文件格式转换」的文件夹模式（产物收进 `<目录名>~`）
- * 不同，本页要求产物能一眼看出是哪个文件的对应物。
- */
-private fun resolveUniqueOutputName(dir: File, baseName: String, extension: String): String {
-    var name = withTargetExtension(baseName, extension)
-    while (File(dir, name).exists()) name += "~"
-    return name
-}
-
-private fun formatSize(bytes: Long): String {
-    return when {
-        bytes < 1024 -> "$bytes B"
-        bytes < 1024 * 1024 -> "${"%.1f".format(bytes / 1024.0)} KB"
-        bytes < 1024 * 1024 * 1024 -> "${"%.1f".format(bytes / (1024.0 * 1024))} MB"
-        else -> "${"%.2f".format(bytes / (1024.0 * 1024 * 1024))} GB"
-    }
-}
-
 // ---- Components ----
-// 与 SmfUnpackerScreen / AtlasSplitScreen 同款：这几个小组件在本项目里是各屏私有、
-// 复制粘贴的，不是共享组件，这里按同样的惯例自带一份。
 
 @Composable
 private fun DirectionButton(
@@ -758,85 +724,5 @@ private fun DirectionButton(
         shape = RoundedCornerShape(10.dp)
     ) {
         Text(label, fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-    }
-}
-
-@Composable
-private fun SectionHeader(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String
-) {
-    Column(modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                icon,
-                null,
-                tint = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                title, fontWeight = FontWeight.Bold, fontSize = 16.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        Spacer(Modifier.height(2.dp))
-        Text(
-            subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 26.dp)
-        )
-    }
-}
-
-@Composable
-private fun ResultRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            label,
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-        )
-        Text(
-            value,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            textAlign = TextAlign.End,
-            modifier = Modifier.padding(start = 12.dp)
-        )
-    }
-}
-
-@Composable
-private fun ErrorBanner(title: String, body: String) {
-    Card(
-        // 不 fillMaxWidth 的话，短标题会让卡片缩成一个窄块
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.Error,
-                    null,
-                    tint = MaterialTheme.colorScheme.onError,
-                    modifier = Modifier.size(24.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    title, fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onError, fontSize = 16.sp
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(body, fontSize = 13.sp, color = MaterialTheme.colorScheme.onError)
-        }
     }
 }

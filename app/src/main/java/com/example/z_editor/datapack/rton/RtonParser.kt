@@ -5,8 +5,7 @@ import java.nio.ByteOrder
 
 /**
  * RTON binary format parser — 1:1 port of pyvz2's RTONDecoder (pyvz2rton.py).
- *
- * Outputs a nested Map<String, Any?> compatible with Gson serialization.
+ * Output is a nested LinkedHashMap (key order preserved) for Gson serialization.
  */
 object RtonParser {
 
@@ -30,22 +29,20 @@ object RtonParser {
         return num / 2
     }
 
-    // ---- String decoders (matching pyvz2: try UTF-8 first, fallback to Latin-1) ----
+    // ---- String decoders ----
 
-    private fun decodeText(bytes: ByteArray): String {
-        return try {
-            bytes.toString(Charsets.UTF_8)
-        } catch (_: Exception) {
-            bytes.toString(Charsets.ISO_8859_1)
-        }
-    }
+    /**
+     * pyvz2 解不出 UTF-8 时回退 Latin-1，这里做不到：`String(ByteArray, Charset)` 对非法字节
+     * 只做 U+FFFD 替换、**从不抛异常**，所以没有可捕获的失败点（曾照着 pyvz2 写了 try/catch，
+     * 那段 catch 永远不会执行，已删）。真样本里没撞上坏字节，所以两边差异只停留在理论上。
+     */
+    private fun decodeText(bytes: ByteArray): String = bytes.toString(Charsets.UTF_8)
 
     private fun decodeUtf8Text(buf: ByteBuffer): String {
-        val charLen = buf.readVarint()
+        buf.readVarint()   // 声明的 char 长度：必须读掉（readVarint 会推进缓冲区），值不用，容忍它跟实际字数对不上
         val byteLen = buf.readVarint()
         val bytes = ByteArray(byteLen).also { buf.get(it) }
         val s = bytes.toString(Charsets.UTF_8)
-        // Silently tolerate char length mismatch (matching pyvz2)
         return s
     }
 
@@ -65,8 +62,8 @@ object RtonParser {
             }
 
             0x03 -> {
-                val p1 = decodeUtf8Text(buf)  // first string
-                val p2 = decodeUtf8Text(buf)  // second string
+                val p1 = decodeUtf8Text(buf)
+                val p2 = decodeUtf8Text(buf)
                 "RTID($p2@$p1)"
             }
 
@@ -102,7 +99,7 @@ object RtonParser {
         val listType = buf.get().toInt() and 0xFF
         if (listType != 0xFD) return emptyList()
 
-        val expectedLen = buf.readVarint()
+        buf.readVarint()   // 声明的数组长度：必须读掉（readVarint 会推进缓冲区），实际以 0xFE 结束符为准
         val result = mutableListOf<Any?>()
         while (buf.hasRemaining()) {
             val tag = buf.get().toInt() and 0xFF
@@ -121,7 +118,7 @@ object RtonParser {
         utf8Cache: MutableList<String>
     ): String {
         return when (tag) {
-            // Inline ASCII (0x81) — try UTF-8 first, fallback to Latin-1
+            // Inline ASCII (0x81)
             0x81 -> {
                 val len = buf.readVarint()
                 val bytes = ByteArray(len).also { buf.get(it) }
@@ -231,17 +228,16 @@ object RtonParser {
     // ---- Public API ----
 
     /**
-     * Parse RTON binary data. Input must include the RTON header ("RTON" + version).
-     * Returns a Map (LinkedHashMap, preserving key order) suitable for Gson serialization.
+     * Parse RTON binary data; input must include the RTON header ("RTON" + version).
+     * Returns a LinkedHashMap preserving key order, suitable for Gson serialization.
      */
     fun parse(data: ByteArray): MutableMap<String, Any?> {
         val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
 
-        // Read header
         if (buf.remaining() < 8) return mutableMapOf()
         val magic = ByteArray(4).also { buf.get(it) }
         if (String(magic) != "RTON") {
-            // Not an RTON file
+            // 非 RTON 时静默返回空 map
             return mutableMapOf()
         }
         /* version = */ buf.int // read but not used

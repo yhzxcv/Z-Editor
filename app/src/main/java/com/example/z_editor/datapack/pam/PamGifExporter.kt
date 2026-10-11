@@ -18,18 +18,12 @@ import kotlin.math.roundToInt
 /**
  * PAM 动画 → GIF。**同步阻塞**，调用方负责放到 `Dispatchers.Default`。
  *
- * ## 两遍法，内存与帧数无关
+ * **两遍法，内存与帧数无关**：第一遍逐帧渲染进同一张复用位图、按步长采样进全局直方图后即弃；
+ * 第二遍重新渲染 → [GifEncoder.writeFrame] → LZW 直接进流。全程不留任何一帧像素，峰值 ≈
+ * 位图 + 像素数组 + 编码器表 —— 1936 帧与 2 帧占用一样多（代价是渲染两遍）。
  *
- * 第一遍逐帧渲染进**同一张复用位图**、`getPixels` 进复用的 IntArray、按步长采样进全局直方图
- * 后即弃；第二遍重新渲染 → [GifEncoder.writeFrame] → LZW 直接进流。
- * 全程不保留任何一帧的像素，峰值 ≈ 位图 + 像素数组 + 编码器表 —— 1936 帧的动画与 2 帧的动画
- * 占用一样多。代价是渲染两遍（渲染比量化贵，但换来的是"帧多了不会 OOM"）。
- *
- * ## 画质与几何
- *
- * 像素来源是预览常驻位图（WYSIWYG，不做原尺寸重裁）；绘制走 [PamFramePainter]，
- * 与预览**同一份**代码和 [PreviewTransform] 取景公式 —— 导出与预览不一致是这类功能最容易
- * 出的问题，共用绘制器就是为此。
+ * 像素来源是预览常驻位图（WYSIWYG，不做原尺寸重裁）；绘制走 [PamFramePainter] 与 [PreviewTransform]
+ * 取景公式，与预览**同一份代码** —— 导出与预览不一致是这类功能最容易出的问题。
  */
 object PamGifExporter {
 
@@ -38,10 +32,7 @@ object PamGifExporter {
 
     private const val MIN_EDGE = 16
 
-    /**
-     * 直方图采样步长。取质数：规则的网格步长碰上条纹背景会**采出一整族同相位像素**，
-     * 把调色板预算浪费在背景的少数几种颜色上。
-     */
+    /** 直方图采样步长。取质数：规则网格碰上条纹背景会采出一整族同相位像素，浪费调色板预算。 */
     private const val HISTOGRAM_STRIDE = 7
 
     private const val STREAM_BUFFER = 64 * 1024
@@ -75,11 +66,9 @@ object PamGifExporter {
     // ---- 纯决策函数（无 Android 依赖，单测直测） ----
 
     /**
-     * 导出画布尺寸：按最长边等比缩，夹在 [MIN_EDGE]..[EXPORT_MAX_EDGE]。
-     *
-     * 取景框为 null 或尺寸非正时走 [FALLBACK_CANVAS] 正方（与预览同一套兜底）。
-     * 特意**不夹宽高比**：控件那侧 `coerceIn(0.25, 4.0)` 是给控件塑形用的，导出要按真实
-     * 取景框出图（见 [PreviewTransform.framing]）。
+     * 导出画布尺寸：按最长边等比缩、夹在 [MIN_EDGE]..[EXPORT_MAX_EDGE]；取景框无效时走
+     * [FALLBACK_CANVAS] 正方（与预览同一套兜底）。特意**不夹宽高比**：控件那侧 `coerceIn(0.25, 4.0)`
+     * 是给控件塑形用的，导出要按真实取景框出图。
      *
      * @param longEdge null = 取景框原始尺寸
      */
@@ -94,10 +83,8 @@ object PamGifExporter {
     }
 
     /**
-     * 每帧延迟，单位厘秒（GIF 的时间单位）。
-     *
-     * 下限 2 厘秒不是随便定的：<2 的延迟会被浏览器**钳成 10 厘秒**（历史遗留的兼容行为），
-     * 于是"设成 1 想更快"反而变得极慢。上限 60000 是 GCE 的 u16 字段边界。
+     * 每帧延迟（厘秒）。下限 2 不是随便定的：<2 的延迟会被浏览器**钳成 10 厘秒**（历史遗留的
+     * 兼容行为），"设成 1 想更快"反而极慢；上限 60000 是 GCE 的 u16 字段边界。
      */
     fun delayCs(fps: Double): Int {
         if (!fps.isFinite() || fps <= 0.0) return 10 // 帧率缺失时按 100ms 走，好过抛异常

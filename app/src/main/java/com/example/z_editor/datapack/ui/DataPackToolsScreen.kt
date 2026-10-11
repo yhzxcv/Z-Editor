@@ -99,7 +99,7 @@ fun DataPackToolsScreen(
 
     var currentTool by remember { mutableStateOf(DataPackToolScreen.Main) }
 
-    // ========== 免责声明弹窗（每次启动软件弹出一次） ==========
+    // 初值为 true，所以每次进本页都弹一次免责声明（有意为之）。
     var showDisclaimer by remember { mutableStateOf(true) }
 
     if (showDisclaimer) {
@@ -347,7 +347,6 @@ private fun DataPackToolsMainContent(
             }
         }
 
-        // 帮助弹窗
         if (showHelpDialog) {
             EditorHelpDialog(
                 title = "实验性功能说明",

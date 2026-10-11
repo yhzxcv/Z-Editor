@@ -57,7 +57,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -101,14 +100,12 @@ import kotlinx.coroutines.withContext
 // ---- Data ----
 data class Breadcrumb(val name: String, val uri: Uri)
 
-// 明确划分的四个核心操作
 private enum class ConvertTarget(
     val extension: String,
     val label: String,
     val icon: ImageVector,
     val isCryptoAction: Boolean = false
 ) {
-    // 目标格式: 图标 + 颜色 与文件列表中的格式图标一致
     JSON_TO_PLAIN_RTON("rton", "转换为 普通 RTON", Icons.Default.Description),
     PLAIN_RTON_TO_JSON("json", "解析为 JSON 文本", Icons.Default.Code),
     PLAIN_RTON_TO_ENCRYPTED("rton", "加密为 游戏 RTON", Icons.Default.Lock, true),
@@ -119,19 +116,17 @@ private enum class ConvertTarget(
 
 /** 目标格式对应的图标颜色，与文件列表中的格式颜色一致 */
 private fun ConvertTarget.formatColor(themeColor: Color): Color = when (this) {
-    ConvertTarget.JSON_TO_PLAIN_RTON -> Color(0xFFFF9800)   // RTON 橙色
-    ConvertTarget.PLAIN_RTON_TO_JSON -> themeColor           // JSON 主题色
-    ConvertTarget.PLAIN_RTON_TO_ENCRYPTED -> Color(0xFFE91E63) // 加密 RTON 红色
-    ConvertTarget.ENCRYPTED_RTON_TO_PLAIN -> Color(0xFFFF9800) // RTON 橙色
-    ConvertTarget.HOTUPDATE_TO_JSON -> themeColor               // JSON 主题色
-    ConvertTarget.JSON_TO_HOTUPDATE -> Color(0xFF9C27B0)        // 热更新 JSON 紫色
+    ConvertTarget.JSON_TO_PLAIN_RTON -> Color(0xFFFF9800)
+    ConvertTarget.PLAIN_RTON_TO_JSON -> themeColor
+    ConvertTarget.PLAIN_RTON_TO_ENCRYPTED -> Color(0xFFE91E63)
+    ConvertTarget.ENCRYPTED_RTON_TO_PLAIN -> Color(0xFFFF9800)
+    ConvertTarget.HOTUPDATE_TO_JSON -> themeColor
+    ConvertTarget.JSON_TO_HOTUPDATE -> Color(0xFF9C27B0)
 }
 
 /**
- * 与批量文件格式转换一致的产物命名：基名 + 目标扩展名（如 foo.rton → foo.json）；
- * 基名已带目标扩展名时不重复追加（level.json.rton → level.json 而非 level.json.json，见 [withTargetExtension]）；
- * 目标已存在（冲突，如加密 RTON 仍是 .rton、JSON→热更新仍是 .json）时在文件名
- * 末尾追加 `~` 直到不冲突（如 foo.rton → foo.rton~）。放弃 _enc/_plain/_decoded/_encoded 后缀。
+ * 与批量转换一致的产物命名：基名 + 目标扩展名（[withTargetExtension]），已带目标扩展名不重复追加，
+ * 冲突时末尾追加 `~` 直到不冲突；不再用 _enc/_plain 等旧后缀。
  */
 private fun resolveUniqueOutputName(docDir: DocumentFile?, baseName: String, target: ConvertTarget): String {
     var name = withTargetExtension(baseName, target.extension)
@@ -141,10 +136,7 @@ private fun resolveUniqueOutputName(docDir: DocumentFile?, baseName: String, tar
     return name
 }
 
-/**
- * 产物去重标识 `~` 会出现在扩展名之后（如 foo.rton~、foo.json~~），格式识别时先剥掉
- * 末尾任意数量的 `~`，让 rton~ / json~ 仍按原格式处理。仅用于识别，显示名不变。
- */
+/** 识别格式前剥掉末尾任意数量的去重标识 `~`（foo.rton~ / foo.json~~），显示名不变。 */
 private fun stripTildeSuffix(name: String): String {
     var n = name
     while (n.endsWith("~")) n = n.dropLast(1)
@@ -179,7 +171,7 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
     }
     var showNoFolderDialog by remember { mutableStateOf(false) }
 
-    // 热更新 JSON 检测（纯内容检测，像 RTON 一样通过读取文件内容判断格式）
+    // 与 RTON 一样按文件内容判断，不看扩展名
     fun isHotUpdateFile(uri: Uri): Boolean {
         val segment = uri.lastPathSegment ?: return false
         // 剥掉去重标识 `~`（foo.json~）后再判扩展名，否则内容检测被门禁挡住
@@ -543,8 +535,7 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
                     // 跑动中不给走：转换/识别跑在页面的 scope 上，走了就既没结果也没提示
                     IconButton(
                         onClick = handleBack,
-                        // 跟下面的 enabled 一起压 alpha 才看得出灰：Icon 写死了 tint，
-                        // 光靠 enabled=false 压不动它。
+                        // Icon 写死了 tint，光靠 enabled=false 压不出灰，须与下方 enabled 一起压 alpha
                         modifier = Modifier.alpha(if (isProcessing) DISABLED_ALPHA else 1f),
                         enabled = !isProcessing
                     ) {
@@ -993,7 +984,6 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
 
     // ---- Dialogs ----
 
-    // 无目录弹窗
     if (showNoFolderDialog) {
         AlertDialog(
             onDismissRequest = {},
@@ -1005,7 +995,6 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
         )
     }
 
-    // 操作菜单弹窗
     if (convertTargetItem != null) {
         val item = convertTargetItem!!
         AlertDialog(
@@ -1052,7 +1041,6 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
         )
     }
 
-    // 密钥配置弹窗
     if (showKeyDialog) {
         AlertDialog(
             onDismissRequest = { showKeyDialog = false },
@@ -1061,12 +1049,7 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
                 OutlinedTextField(
                     value = keyInput, onValueChange = { keyInput = it },
                     label = { Text("PvZ2 密钥") }, singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        focusedBorderColor = themeColor,
-                        focusedLabelColor = themeColor,
-                        cursorColor = themeColor
-                    )
+                    colors = datapackFieldColors(themeColor)
                 )
             },
             confirmButton = {
@@ -1091,7 +1074,6 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
 
     // ---- 文件操作弹窗 ----
 
-    // 删除确认
     if (itemToDelete != null) {
         AlertDialog(
             onDismissRequest = { itemToDelete = null },
@@ -1114,7 +1096,6 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
         )
     }
 
-    // 重命名
     if (itemToRename != null) {
         AlertDialog(
             onDismissRequest = { itemToRename = null },
@@ -1123,12 +1104,7 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
                 OutlinedTextField(
                     value = renameInput, onValueChange = { renameInput = it },
                     label = { Text("新名称") }, singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        focusedBorderColor = themeColor,
-                        focusedLabelColor = themeColor,
-                        cursorColor = themeColor
-                    )
+                    colors = datapackFieldColors(themeColor)
                 )
             },
             confirmButton = {
@@ -1147,7 +1123,6 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
         )
     }
 
-    // 复制
     if (itemToCopy != null) {
         AlertDialog(
             onDismissRequest = { itemToCopy = null },
@@ -1156,12 +1131,7 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
                 OutlinedTextField(
                     value = copyInput, onValueChange = { copyInput = it },
                     label = { Text("副本名称") }, singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        focusedBorderColor = themeColor,
-                        focusedLabelColor = themeColor,
-                        cursorColor = themeColor
-                    )
+                    colors = datapackFieldColors(themeColor)
                 )
             },
             confirmButton = {
@@ -1180,7 +1150,6 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
         )
     }
 
-    // 新建文件夹
     if (showNewFolderDialog) {
         AlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
@@ -1191,12 +1160,7 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
                     onValueChange = { newFolderNameInput = it },
                     label = { Text("文件夹名称") },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        focusedBorderColor = themeColor,
-                        focusedLabelColor = themeColor,
-                        cursorColor = themeColor
-                    )
+                    colors = datapackFieldColors(themeColor)
                 )
             },
             confirmButton = {
@@ -1227,7 +1191,6 @@ fun DataPackFileManagerScreen(onBack: () -> Unit) {
         }
     }
 
-    // 帮助弹窗
     if (showHelpDialog) {
         EditorHelpDialog(
             title = "文件管理说明",

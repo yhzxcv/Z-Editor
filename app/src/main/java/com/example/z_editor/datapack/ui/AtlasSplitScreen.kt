@@ -23,7 +23,6 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.Button
@@ -54,7 +53,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.z_editor.datapack.smf.AtlasSplitRunner
@@ -71,17 +69,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** 拆分产物的固定子目录名，落在推导出的解包根下。 */
-private const val IMAGE_DIR_NAME = "_images"
-
 /**
- * 图集拆分（独立工具页）。
- *
- * 与「SMF 解包」页勾选开关的效果一样，区别是这个页面可以对着**任意已解包目录**用，
- * 不需要重新解包一次。两个入口共用 `AtlasSplitRunner`。
- *
- * 用户需要分别给出图集目录（`ATLASES/`）与 RTON 文件（`PROPERTIES/RESOURCES*.RTON`），
- * 输出根由两者推导（RTON 在 `PROPERTIES/` 下时取它的上一级），推导结果会显示在界面上。
+ * 图集拆分（独立工具页）：与「SMF 解包」页勾选开关的效果一样，区别是这里可对**任意已解包
+ * 目录**用，不必重新解包一次。两个入口共用 `AtlasSplitRunner`。
+ * 用户分别给出图集目录（`ATLASES/`）与 RTON（`PROPERTIES/RESOURCES*.RTON`），
+ * 输出根由两者推导（见 `deriveOutputRoot`），推导结果会显示在界面上。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,7 +98,7 @@ fun AtlasSplitScreen(onBack: () -> Unit) {
     var stats by remember { mutableStateOf<AtlasSplitRunner.Stats?>(null) }
     var showHelpDialog by remember { mutableStateOf(false) }
 
-    // 放在 isSplitting 声明之后：这里和顶部箭头的置灰读的是同一个标志
+    // 与顶部箭头的置灰读同一个标志，故放在 isSplitting 声明之后
     BusyBackHandler(busy = isSplitting, busyMessage = "拆分中，完成前无法返回", onBack = handleBack)
 
     val themeColor = PvzBluePrimary
@@ -138,9 +130,8 @@ fun AtlasSplitScreen(onBack: () -> Unit) {
             return
         }
 
-        // 图集拆分吃的是解包产物里的普通 RTON，本页不提供密钥配置入口。
-        // 但独立页允许手填任意 RTON，万一碰上加密的，就借用「批量文件格式转换」
-        // 页已经配好的那一份（同一个 datapack_prefs.encryption_key），不逼用户重配。
+        // 本页不提供密钥配置入口，但允许手填任意 RTON：万一碰上加密的，就借用
+        // 「批量文件格式转换」页配好的那一份（同一个 datapack_prefs.encryption_key）。
         val key = prefs.getString("encryption_key", "") ?: ""
         when (val r = AtlasSplitRunner.planFromFile(rtonFile, key)) {
             is AtlasSplitRunner.PlanResult.EncryptedNoKey -> {
@@ -154,7 +145,7 @@ fun AtlasSplitScreen(onBack: () -> Unit) {
             }
 
             is AtlasSplitRunner.PlanResult.Ok -> {
-                val dir = File(deriveOutputRoot(rtonFile, atlasDir), IMAGE_DIR_NAME)
+                val dir = File(deriveOutputRoot(rtonFile, atlasDir), IMAGE_DIR)
                 val p = AtlasSplitRunner.prepare(r.plan, atlasDir, dir)
                 val blocking = p.blockingErrors()
                 if (blocking.isNotEmpty()) {
@@ -202,11 +193,11 @@ fun AtlasSplitScreen(onBack: () -> Unit) {
             TopAppBar(
                 title = { Text("图集拆分", fontWeight = FontWeight.Bold, fontSize = 22.sp) },
                 navigationIcon = {
-                    // 跑动中不给走：任务跑在页面的 scope 上，走了就既没结果也没提示
+                    // 跑动中不给走：任务跑在页面 scope 上，走了既没结果也没提示
                     IconButton(
                         onClick = handleBack,
-                        // 跟下面的 enabled 一起压 alpha 才看得出灰：Icon 写死了 tint，
-                        // 光靠 enabled=false 压不动它。
+                        // 与 enabled 一起压 alpha 才看得出灰：Icon 写死了 tint，光靠 enabled=false
+                        // 压不动它。
                         modifier = Modifier.alpha(if (isSplitting) DISABLED_ALPHA else 1f),
                         enabled = !isSplitting
                     ) {
@@ -311,7 +302,7 @@ fun AtlasSplitScreen(onBack: () -> Unit) {
                 )
             }
             item {
-                // 与上面的 RTON 输入框拉开：LazyColumn 的 spacedBy 只有 8dp，按钮会显得贴在输入框上
+                // 与上面的 RTON 输入框拉开：LazyColumn 的 spacedBy 只有 8dp，按钮会贴在输入框上
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = { analyze() },
@@ -531,8 +522,8 @@ fun AtlasSplitScreen(onBack: () -> Unit) {
 }
 
 /**
- * 推导输出根：RTON 在 `PROPERTIES/` 下时取它的上一级（即解包根），
- * 否则退到图集目录的上一级。推导结果会显示在界面上，不让用户猜。
+ * 推导输出根：RTON 在 `PROPERTIES/` 下时取它的上一级（即解包根），否则退到图集目录的上一级。
+ * 推导结果会显示在界面上，不让用户猜。
  */
 private fun deriveOutputRoot(rtonFile: File, atlasDir: File): File {
     val parent = rtonFile.parentFile
@@ -543,85 +534,3 @@ private fun deriveOutputRoot(rtonFile: File, atlasDir: File): File {
 }
 
 // ---- Components ----
-// 与 SmfUnpackerScreen / BatchConvertScreen 同款：这几个小组件在本项目里是各屏私有、
-// 复制粘贴的，不是共享组件，这里按同样的惯例自带一份。
-
-@Composable
-private fun SectionHeader(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String
-) {
-    Column(modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                icon,
-                null,
-                tint = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                title, fontWeight = FontWeight.Bold, fontSize = 16.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        Spacer(Modifier.height(2.dp))
-        Text(
-            subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 26.dp)
-        )
-    }
-}
-
-@Composable
-private fun ResultRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            label,
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-        )
-        Text(
-            value,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            textAlign = TextAlign.End,
-            modifier = Modifier.padding(start = 12.dp)
-        )
-    }
-}
-
-@Composable
-private fun ErrorBanner(title: String, body: String) {
-    Card(
-        // 不 fillMaxWidth 的话，短标题（如「无法开始拆分」）会让卡片缩成一个窄块
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.Error,
-                    null,
-                    tint = MaterialTheme.colorScheme.onError,
-                    modifier = Modifier.size(24.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    title, fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onError, fontSize = 16.sp
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(body, fontSize = 13.sp, color = MaterialTheme.colorScheme.onError)
-        }
-    }
-}

@@ -9,61 +9,40 @@ import kotlin.math.sqrt
 /**
  * 把 PAM 用到的图片，经 RTON 清单 + 图集，解析成 ARGB 像素。
  *
- * 纯 JVM：图集的**解码**通过 [resolve] 的 `loadAtlas` 参数注入（`ATLASES/` 下可能是 `.PTX`
- * 也可能是 `.png`，后者要碰 `BitmapFactory`），所以本类可单测 —— 测试传一个造假像素的
- * lambda 即可，不必真去解一张图集。
+ * 纯 JVM：图集解码通过 [resolve] 的 `loadAtlas` 注入（`.PTX` / `.png` 皆可），可单测。
  *
+ * `PamImage.name` 形态为 `短名|资源全大写ID`，竖线后半段就是 RTON 图片条目的 `id`，按 id 精确查即可。
  *
- * `PamImage.name` 的形态是 `短名|资源全大写ID`，例如
- * `Background_Dark_Brazier_bottom_440x229|IMAGE_BACKGROUNDS_BACKGROUND_DARK_BRAZIER_BOTTOM_…_440X229`。
- * 竖线后半段**就是 RTON 里图片条目的 `id`**（与 `IMAGE_CREDITS_PVZ2_LOGO_CREDITS` 同构），
- * 所以按 id 精确查即可，不需要拆词猜大小写。
- *
- * PAM 自身**不带源矩形** —— `src_rect` 位在真样本 13 万+ 个 change 里 0 命中，所以
- * `ax/ay/aw/ah` 只能来自 RTON。`AtlasSplitter.Plan.byAtlas` 正好已按资源 id 索引，直接用。
+ * PAM 自身不带源矩形（`src_rect` 位在真样本 13 万+ 个 change 里 0 命中），`ax/ay/aw/ah` 只能来自 RTON。
  */
 object PamAssets {
 
-    /** 失败明细的条数上限，避免结果区被刷屏（与 `AtlasSplitRunner` 同惯例）。 */
+    /** 失败明细条数上限，避免结果区刷屏。 */
     private const val MAX_REPORTED_FAILURES = 20
 
-    /**
-     * 预览常驻位图的**像素预算**：所有部件按目标尺寸算的像素数之和不超过它。
-     * 8M 像素 × 4 字节 ≈ 32 MB，见 [previewScale]。
-     */
+    /** 预览常驻位图像素预算：所有部件目标尺寸像素数之和不超过它；8M 像素 × 4B ≈ 32 MB。 */
     private const val PREVIEW_BUDGET_PIXELS = 8.0 * 1024 * 1024
 
     /** 取景框长边的**目标像素上限**：预览控件本身约一千像素宽，再细的分辨率也画不出来。 */
     private const val PREVIEW_MAX_EDGE = 1536.0
 
     /**
-     * 一张裁好、**并已缩放到目标尺寸**的图。
+     * 一张裁好、并已缩放到目标尺寸的图（目标尺寸 = `PamInfo.image[i].size`，限分辨率时再乘 `imageScale`）。
      *
-     * 目标尺寸在没限分辨率时（`imageScale == 1`）恒等于 `PamInfo.image[i].size`；限了分辨率
-     * 时是它的 `imageScale` 倍（`roundToInt` 后至少 1 像素），见 [previewScale] 与 [resolve]
-     * 的 `imageScale` 参数。
-     *
-     * 所以调用方可以直接拿 [width]/[height] 去建位图，**但坐标必须按 `声明尺寸 ÷ 实际尺寸`
-     * 补一个缩放** —— 帧变换矩阵是按声明尺寸的像素空间定义的。预览侧的补法见
-     * `PamPreviewScreen.PreviewCanvas` 里的 `imageFit`。
+     * 调用方可直接拿 [width]/[height] 去建位图，**但坐标必须按 `声明尺寸 ÷ 实际尺寸` 补缩放** ——
+     * 帧变换矩阵是按声明尺寸的像素空间定义的。
      */
     class Crop(val width: Int, val height: Int, val pixels: IntArray)
 
     data class Result(
-        /**
-         * `PamInfo.image` 的下标 -> 已裁好并缩放的图。没有的项表示没解析出来。
-         * **流式模式（[resolve] 传了 `onCrop`）下恒为空**，因为裁一张就交出去一张了。
-         */
+        /** `image` 下标 -> 已裁好并缩放的图；流式模式（[resolve] 传了 `onCrop`）下恒为空。 */
         val crops: Map<Int, Crop>,
         /** 1×1 全透明占位图，按设计跳过。 */
         val skippedPlaceholders: Int,
         val failures: List<String>,
         /**
-         * 观测到的**档位系数**（裁切矩形 ÷ PAM 声明尺寸）的中位数；一张都没裁出来时为 null。
-         * 约 1.28 / 0.64 / 0.32 分别对应 1536 / 768 / 384 档，见 [describeScale]。
-         *
-         * 注意它**与 `imageScale` 无关**：算的是裁切矩形对声明尺寸的比，限分辨率不改这个比，
-         * 所以提示语里的档位判断不会被限分辨率带偏。
+         * 观测到的档位系数（裁切矩形 ÷ PAM 声明尺寸）中位数；1.28 / 0.64 / 0.32 对应 1536 / 768 / 384 档。
+         * 与 `imageScale` 无关：限分辨率不改这个比，档位判断不会被带偏。
          */
         val scaleFactor: Double?,
         /** 成功解析出的部件数。流式模式下 [crops] 是空的，只能看这个。 */
@@ -71,15 +50,10 @@ object PamAssets {
     )
 
     /**
-     * @param loadAtlas 给定图集，返回**整张**图集的像素（行主序、长度 `width * height`）；
-     *   返回 null 表示这张图集读不出来（文件缺失、块尺寸推不出、解码失败……），
-     *   该图集下的所有图片会统一计入 [Result.failures]。
-     * @param imageScale 目标尺寸的全局缩小系数，取值见 [previewScale]；`1.0` 表示按 PAM 声明的
-     *   原尺寸出图。**只影响位图分辨率，不影响几何**：调用方按 `声明尺寸 ÷ 实际尺寸` 把变换
-     *   矩阵补回来即可（见 [Crop] 的说明）。
-     * @param onCrop 流式消费：每裁好一张立刻回调，**且不再攒进 [Result.crops]**。回调返回后
-     *   这张图的 `IntArray` 就已无人引用，可以立刻被回收 —— 于是"载入期所有部件的像素同时
-     *   活着"那份内存整个消失。预览走的就是这条路（回调里直接建位图）。
+     * @param loadAtlas 返回整张图集像素（行主序、长度 `width * height`）；返回 null 表示读不出来，
+     *   该图集下所有图片统一计入 [Result.failures]。
+     * @param imageScale 目标尺寸全局缩小系数，`1.0` 为 PAM 声明原尺寸；只影响位图分辨率不影响几何。
+     * @param onCrop 流式消费：每裁好一张立刻回调、不再攒进 [Result.crops]，回调后像素即可被回收。
      */
     fun resolve(
         pam: PamInfo,
@@ -118,9 +92,8 @@ object PamAssets {
         val ratios = ArrayList<Double>()
         var resolved = 0
 
-        // 按图集分组，一张图集**整批裁完就丢**：`full` 出了这轮循环体就再没有引用，下一张图集
-        // 可以立刻复用这块内存。峰值因此是「单张图集 + 该图集的一张裁片」，而不是「单张图集 +
-        // 所有图集的所有裁片」—— 后者在 4096² 图集上就是几百 MB 的瞬时尖峰。
+        // 按图集分组、整批裁完就丢（`full` 出了循环体即无引用）：峰值是「单张图集 + 一张裁片」，
+        // 而非「+ 所有裁片」—— 后者在 4096² 图集上就是几百 MB 的瞬时尖峰。
         for ((atlasId, entries) in targets.entries.groupBy { it.value.first }) {
             val atlas = plan.atlases[atlasId]
             if (atlas == null) {
@@ -183,20 +156,13 @@ object PamAssets {
     /**
      * 把裁出来的 [src]（[sw]×[sh]）等比缩放到 PAM 声明的 [dw]×[dh]。
      *
-     * ## 为什么必须缩
+     * PAM 的 `image[].size` 是 **1200 基准档的标称尺寸**（与自己在哪个档位目录下无关），而 RTON
+     * 同一资源 id 在 384/768/1536 各有一条，裁出矩形 = 标称 × 档位/1200（实测系数中位数 1.2837 /
+     * 0.6434 / 0.3235）。不缩的话 1536 档会大 1.28 倍、部件互相错开"接不上"；原先那道
+     * `w * h != px.size` 严格相等守卫会**丢弃**部件（实机即"缺胳膊少腿"）。改成缩放后几何与档位无关。
      *
-     * PAM 的 `image[].size` 是 **1200 基准档的标称尺寸**，与它自己在哪个档位的目录下无关；
-     * 而 RTON 里同一个资源 id 在 384/768/1536 **每一档各有一条**，裁出来的矩形是
-     * `标称 × 档位/1200`。实测 33717 组「声明尺寸 ↔ 三档裁切矩形」对照，系数中位数
-     * 1.2837 / 0.6434 / 0.3235，即理论值 1.28 / 0.64 / 0.32（余量是矩形取整）。
-     *
-     * 所以把 1536 档裁出来的图**直接按 `image[].size` 建位图会大 1.28 倍**：部件之间会
-     * 互相错开、看着"接不上"。原先这里是一道 `w * h != px.size` 的严格相等守卫，做法是
-     * **丢弃**该部件 —— 于是画面缺胳膊少腿。改成缩放后，预览在几何上与档位无关。
-     *
-     * 顺带一提：这里**不做**长宽比校验。实测残差中位 0.17px，只有 25/33717 组超过 3px，
-     * 且全是 `1586x49`、`12x156` 这类细长图 —— 短边 ±1px 的取整被摊到长边上放大了，
-     * 不是坏数据。用百分比阈值反而会误伤小图（`33x14` 差 1px 就是 7%）。
+     * 不做长宽比校验：实测残差中位 0.17px，超 3px 的 25/33717 全是 `1586x49` 这类细长图（短边取整
+     * 被长边放大），不是坏数据；百分比阈值反而误伤小图。
      */
     private fun rescale(src: IntArray, sw: Int, sh: Int, dw: Int, dh: Int): IntArray {
         val out = IntArray(dw * dh)
@@ -225,23 +191,20 @@ object PamAssets {
     }
 
     /**
-     * 裁出来的 [src]（[sw]×[sh]）缩到 [dw]×[dh]，按缩小倍数挑一条重采样路径。
+     * 缩到 [dw]×[dh]：缩小 2 倍以上走 [rescaleBox]（方框平均），否则走 [rescale]（2×2 双线性）。
      *
-     * 缩小 **2 倍以上**走 [rescaleBox]（方框平均），否则走 [rescale]（2×2 双线性）。
-     * 分界线卡在 2 倍是有意的：`imageScale == 1` 时唯一的缩小是「1536 档裁出来的 1.28 倍」，
-     * 落在双线性那边 —— 于是**限分辨率整个关掉时，输出与从前逐像素一致**。
+     * 分界线卡在 2 倍是有意的：`imageScale == 1` 时唯一的缩小是 1.28 倍、落在双线性那边 ——
+     * 于是**限分辨率整个关掉时，输出与从前逐像素一致**。
      */
     private fun resize(src: IntArray, sw: Int, sh: Int, dw: Int, dh: Int): IntArray =
         if (sw >= dw * 2 || sh >= dh * 2) rescaleBox(src, sw, sh, dw, dh)
         else rescale(src, sw, sh, dw, dh)
 
     /**
-     * 方框平均缩小：每个目标像素取源图里落进它方框的**全部**像素平均（按 alpha 预乘）。
+     * 方框平均缩小：每个目标像素取落进其方框的**全部**源像素平均（按 alpha 预乘）。
      *
-     * [rescale] 只读 2×2 邻域，缩 2.56 倍时有 61% 的源像素一次都没被读过，高频细节会闪成
-     * 摩尔纹 —— 而预览限分辨率后正好落在那个区间，所以另开一条。方框全采，缩多少倍都不漏。
-     *
-     * 预乘的理由与 [rescale] 相同：不预乘的话，半透明边缘会把透明像素的黑色一起平均进来。
+     * [rescale] 只读 2×2 邻域，缩 2.56 倍时 61% 源像素一次都没被读过、高频细节闪成摩尔纹 ——
+     * 预览限分辨率正好落在这个区间，故另开一条。预乘理由同 [rescale]：否则半透明边缘会混进透明像素的黑。
      */
     private fun rescaleBox(src: IntArray, sw: Int, sh: Int, dw: Int, dh: Int): IntArray {
         val out = IntArray(dw * dh)
@@ -283,8 +246,8 @@ object PamAssets {
     }
 
     /**
-     * 四邻域双线性混合。**先按 alpha 预乘再插值**：直接对 ARGB 分量插值的话，
-     * 半透明边缘会把透明像素的黑色也混进来，剪纸动画的柔边会整圈发黑。
+     * 四邻域双线性混合。**先按 alpha 预乘再插值**：直接对 ARGB 分量插值会把透明像素的黑混进来，
+     * 剪纸动画的柔边整圈发黑。
      */
     private fun blend4(p00: Int, p10: Int, p01: Int, p11: Int, wx: Double, wy: Double): Int {
         val w00 = (1 - wx) * (1 - wy)
@@ -312,12 +275,7 @@ object PamAssets {
             (b / a).roundToInt().coerceIn(0, 255)
     }
 
-    /**
-     * 把档位系数说成人话，给结果区用。
-     *
-     * 图集是「拿哪个档位裁的」直接决定预览清不清晰：384 档裁出来要放大 3 倍，会明显发糊，
-     * 这时该提示用户换成 1536 档那套图集。
-     */
+    /** 把档位系数说成人话：384 档裁出来要放大 3 倍会明显发糊，提示换 1536 档图集。 */
     fun describeScale(scale: Double): String {
         val tier = listOf(384, 768, 1536).minByOrNull { abs(it / 1200.0 - scale) }
             ?: return "档位系数 %.3f".format(scale)
@@ -326,26 +284,15 @@ object PamAssets {
     }
 
     /**
-     * 预览该把部件缩到多小：返回一个 `0 < s ≤ 1` 的全局系数，[resolve] 的 `imageScale` 直接吃它。
+     * 预览该把部件缩到多小的全局系数（`0 < s ≤ 1`），[resolve] 的 `imageScale` 直接吃它。
      *
-     * 两道上限取**更紧的那个**：
+     * 两道上限取**更紧的那个**：**像素预算** [PREVIEW_BUDGET_PIXELS]（面积按 s² 缩故取平方根，
+     * 真正兜住 OOM 的那道）与**取景框长边** [PREVIEW_MAX_EDGE]（预览控件才一千来像素宽）。
+     * 两道都不紧张时返回 `1.0`，即输出与加限分辨率之前逐像素一致。
      *
-     *  * **像素预算** [PREVIEW_BUDGET_PIXELS] —— 所有部件按目标尺寸算的像素数之和不超过它。
-     *    这是真正兜住 OOM 的那道：一张 4096² 图集切出来的几十个部件，声明尺寸之和轻易上千万
-     *    像素，全按原尺寸常驻就是几百 MB。因为面积按 s² 缩，所以取平方根。
+     * 只看声明尺寸、不看部件是否被画到，偏保守但省得为几 MB 去穿整条求值链。
      *
-     *  * **取景框长边** [PREVIEW_MAX_EDGE] —— 预览控件只有一千来像素宽，比这更细的分辨率在屏幕
-     *    上根本体现不出来。部件多而碎的 PAM 靠这道压得更狠。
-     *
-     * 两道都不紧张时返回 `1.0`，即**出图与加限分辨率之前逐像素一致**（[resize] 的分流保证了
-     * 这一点）。真正紧张时的观感与"该不该换 1536 档图集"由 [describeScale] 那条提示负责，
-     * 这里不重复报。
-     *
-     * 只看**声明尺寸**、不看部件到底有没有被画到：没被引用的图片也照样算进预算。偏保守，
-     * 但省得为了几 MB 去穿整条求值链。
-     *
-     * @param viewWidth / @param viewHeight 取景框（`PamTimeline.bounds` 的并集）的宽高；传 0
-     *   表示未知，那道上限就不生效。
+     * @param viewWidth / @param viewHeight 取景框宽高；传 0 表示未知，该上限不生效。
      */
     fun previewScale(pam: PamInfo, viewWidth: Double, viewHeight: Double): Double {
         var total = 0.0
@@ -366,22 +313,13 @@ object PamAssets {
     /**
      * 资源 id（小写）-> (图集 id, 矩形)。图集内同一资源可能被引用多次，保留第一条即可。
      *
-     * ## 关于档位（读这段前先看 [rescale]）
+     * `plan.byAtlas` 已按资源 id 去重，而同一 id 在 RTON 里 384/768/1536 三档各有一条 —— 拿到的
+     * 是**其中一档**（实测遍历序恒 1536 在前）。因为 [rescale] 会把裁片统一缩到声明尺寸，
+     * **选到哪一档都不影响几何**，只影响清晰度（见 [describeScale]）。
      *
-     * `plan.byAtlas` 是 `AtlasSplitter.planFromRoot` 按资源 id **去重之后**的结果，而同一个
-     * id 在 RTON 里 384/768/1536 三档各有一条 —— 所以这里拿到的是**其中一档**（实测该 RTON
-     * 的遍历顺序恒为 1536 在前，即拿到的总是 1536 档，裁出来最清楚）。
-     *
-     * 因为 [rescale] 会把裁出来的图统一缩到 PAM 声明的尺寸，**选到哪一档都不影响几何**，
-     * 只影响清晰度（见 [describeScale]）。
-     *
-     * 唯一的硬性要求是：用户指定的 `ATLASES/` 目录里得有**这一档**的文件。整包解出来的
-     * 目录三档俱全，没问题；要是有人只留了一档且不是 1536，这里会**报错**（"图集 X 读不出来"）
-     * 而不是画错 —— 逐张报失败是有意为之。
-     *
-     * 之所以不在这里挑一档「磁盘上真实存在的」，是因为档位信息在 `planFromRoot` 摊平去重时
-     * 就丢了，要改得动 `AtlasSplitter`；而那条路是图集拆分功能（dark 929/929、dynamic 867/867
-     * 逐像素验证过）在走的，不为了这个边角情况去动它。
+     * 硬性要求是用户给的 `ATLASES/` 里得有这一档；只留了一档且非 1536 时会**报错**（"图集读不出来"）
+     * 而不是画错 —— 逐张报失败是有意为之。不挑「磁盘上真实存在的档」是因为档位信息在
+     * `planFromRoot` 摊平去重时就丢了（要改得动图集拆分功能在走的 `AtlasSplitter`），不值得。
      */
     private fun resourceIndex(
         plan: AtlasSplitter.Plan,
@@ -394,14 +332,9 @@ object PamAssets {
     }
 
     /**
-     * 取 `短名|资源ID` 里竖线后半段。
+     * 取 `短名|资源ID` 里竖线后半段；没有竖线时退回整个名字，查不到会记进 [Result.failures]。
      *
-     * 真样本里这一半恒存在，但**没有竖线时退回整个名字**去查 —— 查不到会记进
-     * [Result.failures]，不会静默画错。
-     *
-     * `internal` 而非 `private`：[PamUnpackScan] 给候选 RTON 打分时也要提取这份 id，
-     * 而"打分口径"必须与这里的查找口径**是同一个函数** —— 另抄一份的话两边会静默漂移，
-     * 变成"排名说这份 RTON 能覆盖，解析却说清单里没有这个资源 id"。
+     * `internal` 而非 `private`：[PamUnpackScan] 打分要用**同一个函数**，另抄一份会两边静默漂移。
      */
     internal fun resourceIdOf(name: String?): String? {
         val n = name?.trim().orEmpty()

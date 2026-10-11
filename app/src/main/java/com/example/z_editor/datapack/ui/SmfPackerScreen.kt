@@ -3,7 +3,6 @@ package com.example.z_editor.datapack.ui
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -86,11 +85,10 @@ import kotlinx.coroutines.withContext
  * SMF/RSB Packer screen.
  *
  * Directory structure (auto-created under SAF root):
- *   packer/original/  — user places template .rsb/.smf files here
- *   packer/patches/   — user places modified patch files here, mirroring the
- *                       package's internal structure (structured path match
- *                       first, flat basename fallback)
- *   packer/output/    — packed output files land here
+ *   packer/original/  — template .rsb/.smf files
+ *   packer/patches/   — patch files, mirroring the package's internal structure
+ *                       (structured path match first, flat basename fallback)
+ *   packer/output/    — packed output files
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,7 +130,7 @@ fun SmfPackerScreen(onBack: () -> Unit) {
     var packResult by remember { mutableStateOf<SmfPacker.PackResult?>(null) }
     var packError by remember { mutableStateOf<String?>(null) }
 
-    // 放在 isPacking 声明之后：这里和顶部箭头的置灰读的是同一个标志
+    // 与顶部箭头的置灰读同一个标志，故放在 isPacking 声明之后
     BusyBackHandler(busy = isPacking, busyMessage = "打包中，完成前无法返回", onBack = handleBack)
 
     // Key dialog
@@ -193,8 +191,8 @@ fun SmfPackerScreen(onBack: () -> Unit) {
                 val dir = DocumentFile.fromTreeUri(context, dirUri)
                     ?: return@withContext emptyList<DisplayFile>()
                 val out = mutableListOf<DisplayFile>()
-                // Recursive scan — display each patch by its relative path so the
-                // user can verify structure-based placement at a glance.
+                // Recursive scan — list each patch by relative path so the user can
+                // verify structure-based placement at a glance.
                 fun walk(d: DocumentFile, prefix: String) {
                     for (f in d.listFiles()) {
                         if (f.isDirectory) {
@@ -264,7 +262,7 @@ fun SmfPackerScreen(onBack: () -> Unit) {
                             Toast.LENGTH_LONG
                         ).show()
                     }
-                    // Refresh patches (in case user wants to pack again with different patches)
+                    // Refresh patches (in case the user packs again with different patches)
                     scanPatches()
                 },
                 onFailure = { e ->
@@ -292,11 +290,11 @@ fun SmfPackerScreen(onBack: () -> Unit) {
             TopAppBar(
                 title = { Text("数据包补丁", fontWeight = FontWeight.Bold, fontSize = 22.sp) },
                 navigationIcon = {
-                    // 跑动中不给走：任务跑在页面的 scope 上，走了就既没结果也没提示
+                    // 跑动中不给走：任务跑在页面 scope 上，走了既没结果也没提示
                     IconButton(
                         onClick = handleBack,
-                        // 跟下面的 enabled 一起压 alpha 才看得出灰：Icon 写死了 tint，
-                        // 光靠 enabled=false 压不动它。
+                        // 与 enabled 一起压 alpha 才看得出灰：Icon 写死了 tint，光靠 enabled=false
+                        // 压不动它。
                         modifier = Modifier.alpha(if (isPacking) DISABLED_ALPHA else 1f),
                         enabled = !isPacking
                     ) {
@@ -369,9 +367,11 @@ fun SmfPackerScreen(onBack: () -> Unit) {
                 items(templateFiles) { file ->
                     val isSelected = selectedTemplate == file
                     TemplateCard(
-                        file = file,
+                        name = file.name,
+                        size = file.size,
                         isSelected = isSelected,
                         themeColor = themeColor,
+                        enabled = true,
                         onClick = {
                             selectedTemplate = file
                             outputName = file.name
@@ -398,7 +398,6 @@ fun SmfPackerScreen(onBack: () -> Unit) {
                     )
                 }
             } else {
-                // List individual patch files
                 items(patchFiles.take(50)) { file ->
                     PatchFileRow(file)
                 }
@@ -658,12 +657,7 @@ fun SmfPackerScreen(onBack: () -> Unit) {
                 OutlinedTextField(
                     value = keyInput, onValueChange = { keyInput = it },
                     label = { Text("PvZ2 密钥") }, singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        focusedBorderColor = themeColor,
-                        focusedLabelColor = themeColor,
-                        cursorColor = themeColor
-                    )
+                    colors = datapackFieldColors(themeColor)
                 )
             },
             confirmButton = {
@@ -696,124 +690,6 @@ private data class DisplayFile(
 // ---- Components ----
 
 @Composable
-private fun SectionHeader(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String
-) {
-    Column(modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                icon,
-                null,
-                tint = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                title, fontWeight = FontWeight.Bold, fontSize = 16.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        Spacer(Modifier.height(2.dp))
-        Text(
-            subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 26.dp)
-        )
-    }
-}
-
-@Composable
-private fun EmptyHint(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    message: String,
-    path: String
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(
-                alpha = 0.5f
-            )
-        ),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .padding(24.dp)
-                .fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Icon(
-                icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.size(40.dp)
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(
-                message, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                path, fontSize = 13.sp, color = MaterialTheme.colorScheme.secondary,
-                fontWeight = FontWeight.Medium, textAlign = TextAlign.Center
-            )
-        }
-    }
-}
-
-@Composable
-private fun TemplateCard(
-    file: DisplayFile,
-    isSelected: Boolean,
-    themeColor: Color,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) themeColor.copy(alpha = 0.1f)
-            else MaterialTheme.colorScheme.surface
-        ),
-        shape = RoundedCornerShape(12.dp),
-        elevation = CardDefaults.cardElevation(0.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                Icons.Default.InsertDriveFile,
-                null,
-                tint = if (isSelected) themeColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(28.dp)
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    file.name, fontWeight = FontWeight.Bold, fontSize = 15.sp,
-                    color = if (isSelected) themeColor else MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    formatSize(file.size), fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (isSelected) {
-                Icon(
-                    Icons.Default.CheckCircle,
-                    "已选择",
-                    tint = themeColor,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun PatchFileRow(file: DisplayFile) {
     Row(
         modifier = Modifier
@@ -836,38 +712,5 @@ private fun PatchFileRow(file: DisplayFile) {
             formatSize(file.size), fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
         )
-    }
-}
-
-@Composable
-private fun ResultRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            label,
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-        )
-        Text(
-            value,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onPrimaryContainer
-        )
-    }
-}
-
-// ---- Utilities ----
-
-private fun formatSize(bytes: Long): String {
-    return when {
-        bytes < 1024 -> "$bytes B"
-        bytes < 1024 * 1024 -> "${"%.1f".format(bytes / 1024.0)} KB"
-        bytes < 1024 * 1024 * 1024 -> "${"%.1f".format(bytes / (1024.0 * 1024))} MB"
-        else -> "${"%.2f".format(bytes / (1024.0 * 1024 * 1024))} GB"
     }
 }

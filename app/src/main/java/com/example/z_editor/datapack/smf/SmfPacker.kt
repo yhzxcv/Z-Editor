@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
-import com.example.z_editor.datapack.smf.SmfPacker.patchRsbLegacy
 import java.io.ByteArrayOutputStream
 import java.util.zip.Deflater
 import java.util.zip.Inflater
@@ -12,25 +11,19 @@ import java.util.zip.Inflater
 /**
  * SMF/RSB Packer — injects patched files into RSB containers.
  *
- * 1:1 port of scripts/pvz2_tool/smf_packer.py
- *
- * The packer uses Python's "in-place slice assignment" pattern throughout:
- * patching modifies a mutable byte array with automatic offset cascading.
+ * 1:1 port of scripts/pvz2_tool/smf_packer.py.
+ * 沿用 Python 的 "in-place slice assignment" 模式：打补丁 = 改一个可变字节数组，
+ * 后续偏移自动级联。
  *
  * Usage:
  *   SmfPacker.packSmf(context, templateUri, patchDirUri, outputUri, outputName)
  *
- * Patch matching (structure-first, resolved per patch file):
- *   1. Structured: the patch's relative path under [patchDir] is treated as the
- *      package's internal path (patches root = package root). If a file with that
- *      exact internal path exists, the patch is injected there — and only there,
- *      never into another file that happens to share its basename.
- *   2. Flat fallback (only if no structured path matched): the patch is applied
- *      iff exactly ONE file in the package has that basename.
- *   3. A fallback that would match two or more same-named files is ambiguous — the
- *      patch is skipped and reported. A patch that matches nothing is reported.
- * This lets duplicate-named files be targeted unambiguously by directory.
- * Only modified files need to be placed.
+ * **补丁匹配（每个补丁文件独立决议）**：
+ *   1. 结构优先：补丁在 patchDir 下的相对路径就是包的内部路径（补丁根 = 包根）。
+ *      命中该内部路径就注入那里 —— 而且只注入那里，绝不落到碰巧同名的另一个文件上。
+ *   2. 扁平回退（仅当结构没命中）：整个包里**恰好只有一个**同名文件时才应用。
+ *   3. 命中两个及以上 → 歧义，跳过并报告；一个都没命中 → 报告为未匹配。
+ * 这样同名文件可以靠目录无歧义地定位。只需放修改过的文件。
  */
 object SmfPacker {
 
@@ -69,16 +62,12 @@ object SmfPacker {
      * Parsed entry from RSGP info section file list.
      * Matches the dict returned by smf_packer.py:_parse_rsgp_file_list.
      *
-     * @param infoPos byte position immediately AFTER the size field in subdata.
-     *   Equivalent to Python's `entry_pos = file.tell()` after reading fsize.
-     *   Used by the legacy patcher for `subdata[file_info - 4:file_info]` etc.
-     * @param part1Index first u32 of the RsgpPart1ExtraInfo trailer, present only
-     *   when [isImage]; -1 otherwise. This is the image's index **within its
-     *   subgroup's PTX range** — the global PTX_INFO row is
-     *   `rsgpInfo[subgroup].ptx_BeforeNumber + part1Index`. The patcher ignores
-     *   it; it exists for texture (PTX→PNG) extraction. The trailing
-     *   `[+12]width [+16]height` of that trailer are NOT authoritative — the
-     *   RSB's PTX_INFO table is (see [PtxDecoder]).
+     * @param infoPos size 字段**之后**的位置（= Python 读完 fsize 的 `entry_pos`）；
+     *   legacy patcher 用它做 `subdata[file_info - 4:file_info]` 这类定位。
+     * @param part1Index RsgpPart1ExtraInfo trailer 的首个 u32，仅 [isImage] 时存在，否则 -1。
+     *   它是该 image 在**本子组 PTX 范围内**的下标，全局 PTX_INFO 行 =
+     *   `rsgpInfo[subgroup].ptx_BeforeNumber + part1Index`；patcher 不用它，只给 PTX→PNG 提取用。
+     *   trailer 里 [+12]width/[+16]height **不可信**，以 RSB 的 PTX_INFO 表为准（见 [PtxDecoder]）。
      */
     internal data class RsgpFileEntry(
         val name: String,
@@ -99,24 +88,16 @@ object SmfPacker {
         val fileOffset: Int
     )
 
-    // =========================================================================
-    // PatchFiles — pre-indexed patch files for O(1) path lookup
-    // =========================================================================
+    // ---- PatchFiles — pre-indexed patch files for O(1) path lookup ----
 
     /**
-     * Pre-indexed patch files for O(1) lookup.
+     * Pre-indexed patch files for O(1) lookup: one upfront recursive scan replaces repeated
+     * [DocumentFile.findFile] calls (SAF IPC + directory scan).
      *
-     * Replaces repeated [DocumentFile.findFile] calls (SAF IPC + directory scan)
-     * with a single upfront recursive scan and in-memory [HashMap] lookups.
-     *
-     * Each patch file is indexed by its **relative path** under the patches
-     * directory, using '/' separators (e.g. "RTID/levels/1234.json"). A file
-     * placed flat at the patches root gets a bare basename key ("1234.json").
-     *
-     * Lookup is **case-insensitive** because PvZ2 RSGP internal paths may differ
-     * in case from the actual filesystem names (e.g. "PLANT.rton" vs "plant.rton"),
-     * and SAF [DocumentFile.findFile] delegates to the filesystem which is often
-     * case-insensitive (FAT32/exFAT).
+     * Keyed by **relative path** under the patches dir with '/' separators
+     * ("RTID/levels/1234.json"); a file flat at the patches root gets a bare basename key.
+     * Lookup is **case-insensitive** — PvZ2 RSGP internal paths may differ in case from the
+     * filesystem names ("PLANT.rton" vs "plant.rton"), and SAF findFile lands on FAT32/exFAT.
      */
     private class PatchFiles(
         private val bytesMap: Map<String, ByteArray>,
@@ -143,9 +124,7 @@ object SmfPacker {
         }
     }
 
-    // =========================================================================
-    // Public API
-    // =========================================================================
+    // ---- Public API ----
 
     /**
      * Pack modified files into an RSB container.
@@ -171,7 +150,6 @@ object SmfPacker {
 
             Log.d(TAG, "Pack: ${patchFiles.fileCount} patches indexed")
 
-            // Read template
             var rawBytes =
                 context.contentResolver.openInputStream(templateUri)?.use { it.readBytes() }
                     ?: return Result.failure(Exception("无法读取模板文件"))
@@ -273,7 +251,6 @@ object SmfPacker {
                 finalData = rawData
             }
 
-            // Write output
             val outDir = DocumentFile.fromTreeUri(context, outputUri)!!
             val existing = outDir.findFile(outputName)
             if (existing != null) existing.delete()
@@ -302,17 +279,12 @@ object SmfPacker {
         }
     }
 
-    // =========================================================================
-    // Patch index builder
-    // =========================================================================
+    // ---- Patch index builder ----
 
     /**
-     * Recursively scan [patchDirUri] once and cache all patch file bytes in
-     * memory, keyed by their relative path under the patches directory.
-     *
-     * A nested file (e.g. `RTID/levels/1234.json`) is keyed by its full
-     * relative path; a file at the patches root is keyed by its basename only.
-     * This is what lets the packer match by package structure first.
+     * Recursively scan [patchDirUri] once and cache all patch bytes in memory, keyed by
+     * relative path under the patches dir (root files by basename only) — this is what lets
+     * the packer match by package structure first.
      */
     private fun buildPatchFiles(context: Context, patchDirUri: Uri): PatchFiles? {
         val patchDir = DocumentFile.fromTreeUri(context, patchDirUri) ?: return null
@@ -355,9 +327,7 @@ object SmfPacker {
         return PatchFiles(map, lowerMap, map.size)
     }
 
-    // =========================================================================
-    // Patch resolution — structure-first, flat fallback, ambiguity reporting
-    // =========================================================================
+    // ---- Patch resolution — structure-first, flat fallback, ambiguity reporting ----
 
     /**
      * Outcome of resolving every patch file against the package's entries.
@@ -382,18 +352,16 @@ object SmfPacker {
      * Rules, per patch file (keyed by its relative path under the patches dir):
      *  0. Whole-subgroup override: a patch named "<subgroup>.rsg" replaces the
      *     entire subgroup. Resolved first so it is never re-treated as a file.
-     *  1. Structured (default): the patch's relative path is treated as the
-     *     package's internal path (patches root = package root). If a file with
-     *     that exact internal path exists it is the target — and only it. If the
-     *     same path exists in more than one subgroup the patch is ambiguous.
-     *  2. Flat fallback (only if step 1 did not match): applied iff exactly ONE
-     *     file in the package has that basename. Two or more same-named files →
-     *     ambiguous (reported, skipped). Zero → unmatched (reported).
+     *  1. Structured (default): the patch's relative path is the package's internal
+     *     path. If that exact internal path exists it is the target — and only it;
+     *     the same path in more than one subgroup → ambiguous.
+     *  2. Flat fallback (only if step 1 did not match): applied iff exactly ONE file
+     *     in the package has that basename. Two or more → ambiguous (reported);
+     *     zero → unmatched (reported).
      *
-     * Matching is case-insensitive on both sides (PvZ2 internal paths vs
-     * filesystem names may differ in case).
+     * Matching is case-insensitive on both sides (PvZ2 internal paths vs filesystem
+     * names may differ in case).
      *
-     * @param patchFiles indexed patch files
      * @param entries (subgroupName, entryInternalPath) pairs across all subgroups
      * @param subgroupNames subgroup names for whole-subgroup ".rsg" overrides
      */
@@ -474,9 +442,7 @@ object SmfPacker {
         return PatchResolution(patchByEntry, subgroupOverrideBy, ambiguous, unmatched, flatFallbackCount)
     }
 
-    // =========================================================================
-    // File list parsing — 1:1 _parse_rsgp_file_list (lines 33-89)
-    // =========================================================================
+    // ---- File list parsing — 1:1 _parse_rsgp_file_list (lines 33-89) ----
 
     /**
      * Parse the prefix-compressed file list from an RSGP subgroup's info section.
@@ -529,7 +495,6 @@ object SmfPacker {
                     fileName += prevByte.toChar()
                 }
 
-                // Read current byte
                 prevByte = subdata[pos].toInt() and 0xFF
                 pos++
 
@@ -598,9 +563,7 @@ object SmfPacker {
         return entries.map { it.name }.filter { it.isNotEmpty() }
     }
 
-    // =========================================================================
-    // _patch_rsgp_legacy — 1:1 port (lines 514-703)
-    // =========================================================================
+    // ---- _patch_rsgp_legacy — 1:1 port (lines 514-703) ----
 
     /** Result of [patchRsgpLegacy]: patched data, modified flag, and how many
      *  entries were actually replaced. */
@@ -625,8 +588,7 @@ object SmfPacker {
      * @param subdata The RSGP subgroup byte array (modified in-place style)
      * @param patchMap resolved entry path → patch bytes (from [resolvePatches]);
      *   only exact entry paths appear as keys, so lookups are direct.
-     * @param overrideDataComp Override data compression flag (-1 = use original)
-     * @param overrideImageComp Override image compression flag (-1 = use original)
+     * @param overrideDataComp / overrideImageComp: -1 = use original
      */
     private fun patchRsgpLegacy(
         subdata: ByteArray,
@@ -729,7 +691,6 @@ object SmfPacker {
                 val patchBytes = patchMap[decodedName]
 
                 if (patchBytes != null) {
-                    // Grow data if needed
                     val needed = fileOffset + patchBytes.size
                     if (needed > data.size) {
                         data = data + ByteArray(needed - data.size)
@@ -873,9 +834,7 @@ object SmfPacker {
         val flatFallbackCount: Int
     )
 
-    // =========================================================================
-    // _patch_rsb_legacy — 1:1 port (lines 706-810)
-    // =========================================================================
+    // ---- _patch_rsb_legacy — 1:1 port (lines 706-810) ----
 
     /**
      * Full-featured RSB patching with compression + outer zlib support.
@@ -885,14 +844,13 @@ object SmfPacker {
      * Key behaviors:
      * 1. Parse RSB header + subgroup info table
      * 2. Resolve every patch file to at most one entry via [resolvePatches]
-     *    (structure-first, flat fallback, ambiguity/未匹配 reported — never aborts)
+     *    (structure-first, flat fallback, 歧义/未匹配 报告但不中断)
      * 3. Sort subgroups by offset for correct shift cascading
-     * 4. For each subgroup: reconstruct RSGP header from authoritative info table
-     * 5. Call _patch_rsgp_legacy; replace subgroup in-place with slice assignment
-     * 6. Cascade offset shifts automatically through the subgroup offset field
+     * 4. For each subgroup: reconstruct RSGP header from the authoritative info table,
+     *    then call _patch_rsgp_legacy and replace the subgroup in-place via slice assignment
+     * 5. Cascade offset shifts automatically through the subgroup offset field
      *
      * @param rawData Full decompressed RSB container
-     * @param patchFiles Pre-indexed patch files
      * @param subgroupFilter Optional subgroup name prefix filter
      */
     private fun patchRsbLegacy(
@@ -1029,7 +987,6 @@ object SmfPacker {
                 subdata = subdata + extendTo4096(subdata.size)
                 val newSize = subdata.size
 
-                // Grow raw_data if needed
                 val needed = rsgOffset + newSize
                 if (needed > data.size) {
                     data = data + ByteArray(needed - data.size)
@@ -1070,14 +1027,11 @@ object SmfPacker {
         )
     }
 
-    // =========================================================================
-    // ByteArray slice assignment helpers (simulate Python bytearray)
-    // =========================================================================
+    // ---- ByteArray slice assignment helpers (simulate Python bytearray) ----
 
     /**
-     * Simulate Python `data[from:to] = replacement`.
-     * Replaces the range [from, to) with [replacement], shifting subsequent bytes.
-     * Returns a new ByteArray (Kotlin ByteArray is immutable-sized).
+     * Simulate Python `data[from:to] = replacement`: replaces [from, to) and shifts the rest.
+     * Returns a new ByteArray (Kotlin ByteArray has a fixed size).
      */
     private fun byteArraySliceAssign(
         data: ByteArray,
@@ -1109,9 +1063,7 @@ object SmfPacker {
         return result
     }
 
-    // =========================================================================
-    // Utilities
-    // =========================================================================
+    // ---- Utilities ----
 
     /** 4096-byte alignment padding. 1:1 extend_to_4096 (line 509-511). */
     private fun extendTo4096(size: Int): ByteArray {

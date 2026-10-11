@@ -3,32 +3,28 @@ package com.example.z_editor.datapack.pam.gif
 import java.io.OutputStream
 
 /**
- * 流式 GIF89a 写出器（纯 JVM、无 Android 依赖——单测跑在桌面 JVM，Android 类全是 stub）。
+ * 流式 GIF89a 写出器（纯 JVM，单测跑桌面 JVM 故 Android 类全是 stub）。
  *
- * 用法是刻意设计的**两遍法**：第一遍调用方用 [GifPaletteBuilder.Histogram] 采样建好全局
- * 调色板；第二遍逐帧喂 [writeFrame]（`argb` 可以是调用方复用的同一个数组，本类不保留引用），
- * 帧数据即时 LZW 进流——**内存与帧数无关**，这是 1936 帧动画不 OOM 的前提。
+ * 用法是刻意设计的**两遍法**：第一遍调用方用 [GifPaletteBuilder.Histogram] 采样建好全局调色板；
+ * 第二遍逐帧喂 [writeFrame]（`argb` 可以是复用的同一数组，本类不保留引用），帧数据即时 LZW 进流
+ * —— **内存与帧数无关**，这是 1936 帧动画不 OOM 的前提。
  *
- * 字节布局（多字节一律小端）：
- * `GIF89a` / LSD（packed=`0x80|0x70|sizeBits`，bgColorIndex=透明索引?:0）/ GCT（补齐 2^n 条）/
- * [loopForever] NETSCAPE2.0（loop=0 即无限；不勾则整块省略，主流解码器视作播一遍）/
- * 每帧 GCE（disposal 见下，packed=`disposal<<2|透明位`）+ 全画布图像描述符（0x2C，packed=0，无隔行）
- * + minCodeSize + LZW 子块流 / 结尾 `0x3B`。
+ * 字节布局（多字节小端）：`GIF89a` / LSD / GCT（补齐 2^n 条）/ [loopForever] NETSCAPE2.0
+ * （loop=0 即无限，不勾则整块省略）/ 每帧 GCE（packed = `disposal<<2 | 透明位`）+ 全画布图像
+ * 描述符 + minCodeSize + LZW 子块流 / 结尾 `0x3B`。
  *
  * ## disposal：透明时必须 2，不能是 1
  *
- * 曾经固定写 1（doNotDispose），理由是"写的是全画布帧、后帧完全覆盖前帧，保留与恢复显示等价"——
- * **这个推理只在每像素都不透明时才成立**。GIF 的透明像素语义是「不画」（不改变画布），
- * 而不是「画成透明」，所以它盖不住前一帧：前一帧的内容会从这一帧的透明洞里透出来。
- * 实机表现就是「动画叠层、之前帧的画面一直保留」（白/黑背景每像素都画到了，故看不到）。
+ * 曾经固定写 1（doNotDispose），理由"全画布帧后帧完全覆盖前帧、保留与恢复等价"—— **只在每像素
+ * 都不透明时才成立**。GIF 的透明像素语义是「不画」而非「画成透明」，盖不住前一帧，前一帧的内容
+ * 会从这一帧的透明洞里透出来（实机表现：动画叠层、之前帧的画面一直保留）。
  *
- * 所以透明背景用 2（restore to background）：LSD 的背景色索引正是透明索引，
- * 解码器据此把整块清成透明。白/黑背景继续用最保守的 1。
+ * 所以透明背景用 2（restore to background，LSD 背景色索引正是透明索引，解码器据此清成透明）；
+ * 白/黑背景继续用最保守的 1。
  *
- * 颜色→索引的查找分三级（[colorIndex]）：**精确命中表**（输入色恰好等于某个调色板色；
- * ≤256 项有界）→ **15-bit 体素 LUT**（近似色，抖动合成的新色走这里）→ 线性最近色兜底。
- * 只用体素 LUT 会把「同一 voxel 里恰好等于调色板色的输入」也近似掉——密集调色板
- * （如 256 级灰阶）下就是悄悄丢精度，精确命中表就是为堵这个洞。
+ * 颜色→索引查找分三级（[colorIndex]）：**精确命中表**（≤256 项）→ **15-bit 体素 LUT**（抖动合成
+ * 的新色走这里）→ 线性最近色兜底。只用体素 LUT 会把「恰好等于调色板色」的输入也近似掉，密集调色板
+ * 下就是悄悄丢精度，精确命中表就是为堵这个洞。
  */
 class GifEncoder private constructor(
     private val out: OutputStream,
@@ -140,9 +136,8 @@ class GifEncoder private constructor(
         val v = voxel[key]
         if (v >= 0) return v.toInt()
         val idx = palette.nearestIndex(color)
-        // 比 RGB 不比 ARGB：调色板色是 keyToRgb 产的 0x00RRGGBB（无 alpha 位），
-        // 输入像素却是 0xFF……——直接比整型永远不会相等，精确层会退化成死代码，
-        // 密集调色板（如 256 级灰）下同 voxel 的相邻色就会被悄悄合成一个。
+        // 比 RGB 不比 ARGB：调色板色是 keyToRgb 产的 0x00RRGGBB（无 alpha 位），输入像素却是 0xFF……
+        // —— 直接比整型永不相等、精确层会退化成死代码，密集调色板下同 voxel 的相邻色被悄悄合成一个。
         if (palette.colors[idx] == (color and 0xFFFFFF)) {
             // 精确命中只可能指向调色板原色，表天然 ≤256 项
             exact[color] = idx
@@ -153,14 +148,12 @@ class GifEncoder private constructor(
     }
 
     /**
-     * Floyd–Steinberg（7/16 右、3/16 左下、5/16 正下、1/16 右下），只左→右不蛇行——简单且确定。
-     * 透明像素**误差不进也不出**（不读入、不扩散）：软边硬切的锯齿不该再被抖动抹花，
-     * 扩散到透明像素上的误差自然作废。
+     * Floyd–Steinberg（7/16 右、3/16 左下、5/16 正下、1/16 右下），只左→右不蛇行 —— 简单且确定。
+     * 透明像素**误差不进也不出**：软边硬切的锯齿不该再被抖动抹花。
      *
-     * ⚠️ 四个权重必须**除以 16**。曾经只乘了分子（`er * 7f` 而非 `er * 7f / 16f`）：
-     * 扩散误差放大 16 倍，每一步都撞上 `coerceIn(0f, 255f)` 的饱和，再以 16 倍反馈回来，
-     * 整行塌成一个色 —— 实机表现就是「开抖动后成了几个很乱的色块、原有纹理丢失」。
-     * 均匀中灰上实测：正确版本白占比 0.501 / 最长同色游程 2，漏除版本 0.260 / 游程 64。
+     * ⚠️ 四个权重必须**除以 16**（`er * 7f / 16f` 而非 `er * 7f`）：漏除会让扩散误差放大 16 倍、
+     * 每步撞上 `coerceIn` 饱和再以 16 倍反馈回来，整行塌成一个色 —— 实机即「开抖动后成几个乱色块、
+     * 原有纹理丢失」。均匀中灰实测：正确版白占比 0.501 / 最长同色游程 2，漏除版 0.260 / 游程 64。
      */
     private fun mapDither(argb: IntArray) {
         val transparent = palette.transparentIndex

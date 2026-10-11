@@ -11,7 +11,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -103,15 +102,9 @@ private const val KEY_SPLIT_ATLASES = "smf_unpack_split_atlases"
 /** 默认输出目录名，落在外部存储根下 —— 与加自定义目录之前的行为一致。 */
 private const val DEFAULT_OUTPUT_DIR_NAME = "Z_editor"
 
-/** 拆分产物在解包根下的固定子目录，与独立拆分页同名同位置。 */
-private const val IMAGE_DIR = "_images"
-
 // 置灰用的 DISABLED_ALPHA 挪到了 BusyBackHandler.kt：这五个页面共用同一个值。
 
-/**
- * 解包页的两阶段。勾了「顺带拆分图集」时先是解包、再是拆分，两阶段共用同一块进度区，
- * 靠这个枚举切换标题，免得拆分阶段还显示「解包中」。
- */
+/** 解包页的两阶段；勾了「顺带拆分图集」时先是解包再是拆分，共用一块进度区，靠它切换标题。 */
 private enum class UnpackStage(val idleLabel: String) {
     Unpacking("解包中..."),
     Splitting("正在拆分图集...")
@@ -120,18 +113,14 @@ private enum class UnpackStage(val idleLabel: String) {
 /**
  * SMF/RSB Unpacker screen.
  *
- * Reads the template via SAF from packer/original/ (same input as the packer),
- * writes the extracted files with java.io.File into:
+ * Reads the template via SAF from packer/original/ (same input as the packer) and writes
+ * the extracted files with java.io.File into <输出目录>/<模板名>/. 输出目录默认
+ * /storage/emulated/0/Z_editor/，可用「更改输出目录」换成任意可写的本地目录
+ *（存真实路径，不存 tree uri —— 写入根本不经过 provider）。
  *
- *   <输出目录>/<模板名>/
- *
- * 输出目录默认是 /storage/emulated/0/Z_editor/，可用「更改输出目录」换成任意可写的
- * 本地目录（存真实路径，不存 tree uri —— 写入根本不经过 provider）。
- *
- * Writes to a real public folder need MANAGE_EXTERNAL_STORAGE (Android 11+,
- * granted only through system Settings — no runtime dialog).  The permission
- * state is re-checked on every ON_RESUME because the settings activity does
- * not reliably return a result.
+ * Writes to a real public folder need MANAGE_EXTERNAL_STORAGE (Android 11+, granted only
+ * through system Settings — no runtime dialog).  The permission state is re-checked on
+ * every ON_RESUME because the settings activity does not reliably return a result.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,7 +155,7 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
     var progressTotal by remember { mutableIntStateOf(0) }
     var progressName by remember { mutableStateOf<String?>(null) }
 
-    // 放在 isUnpacking 声明之后：这里和顶部箭头的置灰读的是同一个标志
+    // 与顶部箭头的置灰读同一个标志，故放在 isUnpacking 声明之后
     BusyBackHandler(busy = isUnpacking, busyMessage = "解包中，完成前无法返回", onBack = handleBack)
 
     var showHelpDialog by remember { mutableStateOf(false) }
@@ -177,23 +166,23 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
     val hasManageStorage = rememberManageStorageGranted()
 
     // ---- Output dir ----
-    // 存的是**真实路径字符串**而不是 tree uri：解包本来就靠 java.io.File 直接写、不经过
-    // provider，所以不需要 SAF 授权；而未持久化的 uri 重启后就是死的，存它反而是个陷阱。
+    // 存**真实路径字符串**而不是 tree uri：解包本就靠 java.io.File 直接写、不经过 provider，
+    // 不需要 SAF 授权；而未持久化的 uri 重启后就是死的，存它反而是个陷阱。
     var customOutputBasePath by remember {
         mutableStateOf(prefs.getString(KEY_OUTPUT_DIR, null))
     }
 
     // PTX → PNG：默认关，行为与老版本逐字节一致
     var ptxToPng by remember { mutableStateOf(prefs.getBoolean(KEY_PTX_TO_PNG, false)) }
-    // 保留原 PTX：只在转 PNG 开启时才有意义，UI 上也只在那种情况下露出来
+    // 保留原 PTX：只在转 PNG 开启时才有意义，UI 也只在那种情况下露出来
     var keepPtx by remember { mutableStateOf(prefs.getBoolean(KEY_KEEP_PTX, false)) }
 
-    // 密钥不在这里配置：解包产物里的 RESOURCES*.RTON 本身就是普通 RTON，
-    // 拆分不需要密钥。真碰上加密的（非解包产物）才借用批量转换页那份。
-    // 顺带拆分图集：默认关。开了就在解包成功后接着拆，产物落 <解包目录>/_images/
+    // 密钥不在这里配置：解包产物里的 RESOURCES*.RTON 本身就是普通 RTON，拆分不需要密钥，
+    // 真碰上加密的（非解包产物）才借用批量转换页那份。
+    // 顺带拆分图集：默认关；开了就在解包成功后接着拆，产物落 <解包目录>/_images/
     var splitAtlases by remember { mutableStateOf(prefs.getBoolean(KEY_SPLIT_ATLASES, false)) }
-    // 拆分统计与错误**独立于 unpackResult**：UnpackResult 是不可变 data class，
-    // 且拆分失败不该把整次解包报成失败（产物已经落盘了）。
+    // 拆分统计与错误**独立于 unpackResult**（不可变 data class），且拆分失败不该把整次解包
+    // 报成失败 —— 产物已经落盘了。
     var splitStats by remember { mutableStateOf<AtlasSplitRunner.Stats?>(null) }
     var splitError by remember { mutableStateOf<String?>(null) }
     var stage by remember { mutableStateOf(UnpackStage.Unpacking) }
@@ -203,9 +192,9 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
     val outputDir = File(outputBaseDir, baseName)
 
     /**
-     * 关卡库目录的真实路径 —— `rootFolderUri` 就是主界面存关卡的那个目录
-     * （`mainPrefs.folder_uri`，回落 `datapack_folder_uri`）。解包产物堆进去会让主界面
-     * 列表渲染失败，选目录时要挡住。换算不出来（云盘）时为 null，此时只剩文案提示。
+     * 关卡库目录的真实路径（`rootFolderUri` 就是主界面存关卡那个目录，回落
+     * `datapack_folder_uri`）。解包产物堆进去会让主界面列表渲染失败，选目录时要挡住；
+     * 换算不出来（云盘）时为 null，此时只剩文案提示。
      */
     val levelLibraryPath = rootFolderUri?.let { LevelRepository.realPathStringOf(it) }
 
@@ -221,7 +210,7 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
                     context, "该目录无法换算为本地路径或不可写，请换一个", Toast.LENGTH_SHORT
                 ).show()
 
-            // 子目录同样要拦：产物写成 <输出目录>/<模板名>/，选在关卡库下面照样塞爆它
+            // 子目录同样要拦：产物写成 <输出目录>/<模板名>/，选在关卡库下照样塞爆它
             levelLibraryPath != null && LevelRepository.isSameOrInsidePath(path, levelLibraryPath) ->
                 Toast.makeText(
                     context,
@@ -277,15 +266,14 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
 
     /**
      * 解包产物就地拆分，返回 `(统计, 错误文案)`，两者互斥（成功时后者为 null）。
-     *
-     * 走的是与独立拆分页同一个 [AtlasSplitRunner]，区别只是这里图集目录与 RTON 都由
-     * 解包产物决定，用户不必再填一遍。
+     * 走的是与独立拆分页同一个 [AtlasSplitRunner]，区别只是图集目录与 RTON 都由解包产物
+     * 决定，用户不必再填一遍。
      */
     fun runSplit(unpackRoot: File): Pair<AtlasSplitRunner.Stats?, String?> {
         val rton = findResourcesRton(unpackRoot)
             ?: return null to "解包产物里没有 PROPERTIES/RESOURCES*.RTON，未执行拆分"
 
-        // 借用「批量文件格式转换」页已配置的密钥（若有）。解包产物本不该走到这一步
+        // 借用「批量文件格式转换」页已配置的密钥（若有）；解包产物本不该走到这一步
         val key = prefs.getString("encryption_key", "") ?: ""
         return when (val pr = AtlasSplitRunner.planFromFile(rton, key)) {
             is AtlasSplitRunner.PlanResult.EncryptedNoKey ->
@@ -338,7 +326,7 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 // Clear stale files from a previous run of the same template
-                // (deleting a big directory takes a while — surfaced in the UI).
+                // (a big directory takes a while — surfaced in the UI).
                 if (targetDir.exists()) targetDir.deleteRecursively()
                 clearingDir = false
                 SmfUnpacker.unpackSmf(
@@ -347,7 +335,7 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
                     outputRootDir = targetDir,
                     options = SmfUnpacker.UnpackOptions(
                         convertPtxToPng = ptxToPng,
-                        // keepPtx 只在转 PNG 时有意义：关掉转换就别再传，免得留下无效组合
+                        // keepPtx 只在转 PNG 时有意义，关掉转换就别传，免得留下无效组合
                         keepPtx = ptxToPng && keepPtx
                     )
                 ) { d, t, n ->
@@ -360,9 +348,8 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
             result.fold(
                 onSuccess = { r ->
                     unpackResult = r
-                    // 拆分在同一协程里接着做：只有解包成功才谈得上拆分。
-                    // isUnpacking 到这里先不置 false —— 两阶段共用一块进度区，
-                    // 中途松开会让进度卡片闪一下。
+                    // 拆分在同一协程里接着做（只有解包成功才谈得上拆分）；isUnpacking 到这里
+                    // 先不置 false —— 两阶段共用一块进度区，中途松开会让进度卡片闪一下。
                     if (splitAtlases) {
                         stage = UnpackStage.Splitting
                         progressDone = 0
@@ -405,13 +392,13 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
             TopAppBar(
                 title = { Text("SMF 解包", fontWeight = FontWeight.Bold, fontSize = 22.sp) },
                 navigationIcon = {
-                    // 解包途中不给走：任务跑在页面的 scope 上，走了就既没结果也没提示
-                    // （文件照样落盘）。这里置灰只拦住"点得到"这条路径，系统返回键由
-                    // 上面的 BusyBackHandler 拦 —— 两处必须用同一个 isUnpacking。
+                    // 解包途中不给走：任务跑在页面的 scope 上，走了就既没结果也没提示（文件照样
+                    // 落盘）。这里置灰只拦住"点得到"，系统返回键由 BusyBackHandler 拦 ——
+                    // 两处必须用同一个 isUnpacking。
                     IconButton(
                         onClick = handleBack,
-                        // 跟下面的 enabled 一起压 alpha 才看得出灰：Icon 写死了 tint，
-                        // 光靠 enabled=false 压不动它。
+                        // 与 enabled 一起压 alpha 才看得出灰：Icon 写死了 tint，光靠 enabled=false
+                        // 压不动它。
                         modifier = Modifier.alpha(if (isUnpacking) DISABLED_ALPHA else 1f),
                         enabled = !isUnpacking
                     ) {
@@ -495,10 +482,11 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
                 items(templateFiles) { file ->
                     val isSelected = selectedTemplate == file
                     TemplateCard(
-                        file = file,
+                        name = file.name,
+                        size = file.size,
                         isSelected = isSelected,
                         themeColor = themeColor,
-                        // 跑起来之后换模板只影响"下一次"，但列表突然换选中项会让人以为换了当前这次
+                        // 跑起来后换模板只影响"下一次"，但列表突然换选中项会让人以为换了当前这次
                         enabled = !isUnpacking,
                         onClick = { selectedTemplate = file }
                     )
@@ -543,7 +531,7 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
                             Button(
                                 onClick = { outputDirPickerLauncher.launch(null) },
                                 modifier = Modifier.weight(1f),
-                                // 上面那行"本次将写入 X"是照当前选择写的，跑动中让它变就等于对不上正在写的那次
+                                // "本次将写入 X"是照当前选择写的，跑动中让它变就对不上正在写的那次
                                 enabled = !isUnpacking,
                                 colors = ButtonDefaults.buttonColors(containerColor = themeColor)
                             ) { Text("更改输出目录") }
@@ -563,11 +551,10 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
             }
 
             // ---- 解包选项 ----
-            // 三个开关都作用于解包产物、且互不冲突（可同时开），所以合成一张卡，
-            // 而不是各占一个 SectionHeader —— 后者会让人以为必须二选一。
-            // 行距交给 Column 的 spacedBy，行自己不带内边距、行间不加分隔线
-            // （同 CustomZombiePropertiesEP 的密排开关组）。「保留原 PTX」依附于
-            // 「PTX 转 PNG」，只在后者开启时展开，展开/收起带高度动画。
+            // 三个开关都作用于产物且可同时开，所以合成一张卡而不是各占一个 SectionHeader
+            //（后者会让人以为必须二选一）；行距交给 Column 的 spacedBy，行不带内边距、不加分隔线
+            //（同 CustomZombiePropertiesEP 的密排开关组）。「保留原 PTX」依附于「PTX 转 PNG」，
+            // 只在后者开启时展开（带高度动画）。
             item {
                 Spacer(Modifier.height(8.dp))
                 SectionHeader(
@@ -591,7 +578,7 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
                             subtitle = "解码 .ptx 为同名 .png",
                             checked = ptxToPng,
                             themeColor = themeColor,
-                            // 三个开关都只在解包**开始前**有意义：跑起来后再拨，改的只是下一次
+                            // 三个开关都只在解包**开始前**有意义：跑起来后再拨改的只是下一次
                             enabled = !isUnpacking,
                             onCheckedChange = {
                                 ptxToPng = it
@@ -714,10 +701,6 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
                                 "保持原始 PTX",
                                 "${result.pngFallback} 张（格式未支持或缺少纹理信息）"
                             )
-                            if (result.skippedImages > 0) ResultRow(
-                                "跳过图片",
-                                "${result.skippedImages} 个"
-                            )
                             if (result.skippedZeroLength > 0) ResultRow(
                                 "跳过空文件",
                                 "${result.skippedZeroLength} 个"
@@ -741,7 +724,7 @@ fun SmfUnpackerScreen(onBack: () -> Unit) {
                             ResultRow("输出目录", result.outputDir.absolutePath)
 
                             // 拆分统计作为独立 state 追加在同一张结果卡里
-                            // （UnpackResult 是不可变 data class，不为它加字段）
+                            //（UnpackResult 不可变，不为它加字段）
                             splitStats?.let { s ->
                                 Spacer(Modifier.height(8.dp))
                                 ResultRow("拆出图片", "${s.split} 张")
@@ -913,189 +896,13 @@ private data class UnpackDisplayFile(
     val size: Long
 )
 
-// ---- Components ----
-
-@Composable
-private fun SectionHeader(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String = ""
-) {
-    Column(modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                icon,
-                null,
-                tint = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                title, fontWeight = FontWeight.Bold, fontSize = 16.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        // 空 subtitle 不留占位（不留 2dp + 一行文字的高度）
-        if (subtitle.isNotEmpty()) {
-            Spacer(Modifier.height(2.dp))
-            Text(
-                subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 26.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun EmptyHint(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    message: String,
-    path: String
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-        ),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .padding(24.dp)
-                .fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Icon(
-                icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.size(40.dp)
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(
-                message, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                path, fontSize = 13.sp, color = MaterialTheme.colorScheme.secondary,
-                fontWeight = FontWeight.Medium, textAlign = TextAlign.Center
-            )
-        }
-    }
-}
-
-@Composable
-private fun TemplateCard(
-    file: UnpackDisplayFile,
-    isSelected: Boolean,
-    themeColor: Color,
-    /** 解包途中禁用：换选中项只影响下一次，但列表当场换样会让人以为换了正在跑的这次。 */
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .alpha(if (enabled) 1f else DISABLED_ALPHA)
-            .clickable(enabled = enabled, onClick = onClick),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) themeColor.copy(alpha = 0.1f)
-            else MaterialTheme.colorScheme.surface
-        ),
-        shape = RoundedCornerShape(12.dp),
-        elevation = CardDefaults.cardElevation(0.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                Icons.Default.InsertDriveFile,
-                null,
-                tint = if (isSelected) themeColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(28.dp)
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    file.name, fontWeight = FontWeight.Bold, fontSize = 15.sp,
-                    color = if (isSelected) themeColor else MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    formatSize(file.size), fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (isSelected) {
-                Icon(
-                    Icons.Default.CheckCircle,
-                    "已选择",
-                    tint = themeColor,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ResultRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            label,
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-        )
-        Text(
-            value,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onPrimaryContainer
-        )
-    }
-}
-
-@Composable
-private fun ErrorBanner(title: String, body: String) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.Error,
-                    null,
-                    tint = MaterialTheme.colorScheme.onError,
-                    modifier = Modifier.size(24.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    title, fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onError, fontSize = 16.sp
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(body, fontSize = 13.sp, color = MaterialTheme.colorScheme.onError)
-        }
-    }
-}
-
 // ---- Utilities ----
 
 /**
- * 「解包选项」卡里的一行：左标题、右开关。
- *
- * 行内**不带内边距**，内边距与行距都由外层 `Column` 统一给（见调用处）——
- * 照 CustomZombiePropertiesEP 的密排开关组来，页面里多个开关挨着时最紧凑。
- *
- * 开关名（黑）与其下的一行灰色小字竖直叠放，开关右侧垂直居中。
- * 说明是**必填**的：这儿的三个开关光看名字分不清差别（尤其「保留原 PTX 文件」
- * 在没开转换时毫无意义），一句小字比让用户去翻帮助弹窗划算。
+ * 「解包选项」卡里的一行：左标题（黑）+ 一行灰色小字竖直叠放，右开关垂直居中。
+ * 行内**不带内边距**，内边距与行距由外层 `Column` 统一给（照 CustomZombiePropertiesEP
+ * 的密排开关组）。说明是**必填**的：这三个开关光看名字分不清差别（「保留原 PTX 文件」
+ * 在没开转换时毫无意义）。
  */
 @Composable
 private fun SwitchRow(
@@ -1111,9 +918,9 @@ private fun SwitchRow(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 标题与灰色说明竖直叠放（同 SectionHeader 的两行式），随开关一起垂直居中。
-        // 说明只占一行，所以间距压到 2dp —— 两行文字要读起来是一组，不是两段。
-        // 整列一起压 alpha：文字本来就是灰的，只压 Switch 的话关掉前后几乎看不出差别。
+        // 标题与灰色说明竖直叠放、随开关垂直居中；说明只占一行，所以间距压到 2dp
+        //（两行文字要读起来是一组，不是两段）。整列一起压 alpha：文字本来就是灰的，
+        // 只压 Switch 的话关掉前后几乎看不出差别。
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -1151,11 +958,9 @@ private fun SwitchRow(
 }
 
 /**
- * 找解包产物里的资源清单（`PROPERTIES/RESOURCES*.RTON`）。
- *
- * 目录名与文件名都按大小写不敏感匹配：写出来的是容器内的原始路径，不保证与惯例一致。
- * 理论上只有一个，多于一个时取名字最小的，稳定性比"报错让用户选"更符合这里的场景
- * （顺带拆分是附加功能，不该因为清扫不出唯一候选就整个卡住）。
+ * 找解包产物里的资源清单（`PROPERTIES/RESOURCES*.RTON`）。目录名与文件名都按大小写
+ * 不敏感匹配（写出来的是容器内的原始路径，不保证与惯例一致）；多于一个时取名字最小的 ——
+ * 顺带拆分是附加功能，不该因为扫不出唯一候选就整个卡住。
  */
 private fun findResourcesRton(unpackRoot: File): File? {
     val props = unpackRoot.listFiles()
@@ -1168,13 +973,4 @@ private fun findResourcesRton(unpackRoot: File): File? {
             }
         }
         ?.minByOrNull { it.name }
-}
-
-private fun formatSize(bytes: Long): String {
-    return when {
-        bytes < 1024 -> "$bytes B"
-        bytes < 1024 * 1024 -> "${"%.1f".format(bytes / 1024.0)} KB"
-        bytes < 1024 * 1024 * 1024 -> "${"%.1f".format(bytes / (1024.0 * 1024))} MB"
-        else -> "${"%.2f".format(bytes / (1024.0 * 1024 * 1024))} GB"
-    }
 }

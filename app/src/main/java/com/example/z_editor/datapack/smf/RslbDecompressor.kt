@@ -7,9 +7,8 @@ import java.io.OutputStream
 /**
  * RSLB outer-layer decompressor — pure Kotlin (JVM LZMA via org.tukaani:xz).
  *
- * Newer PvZ2 datapacks wrap the classic SMF/RSB/RSGP payload in an "RSLB"
- * LZMA block container.  Format (reverse-engineered in main/ by the reference
- * C tool):
+ * Newer PvZ2 datapacks wrap the classic SMF/RSB/RSGP payload in an "RSLB" LZMA block
+ * container (reverse-engineered by the reference C tool):
  *
  *   0x00 u32 magic = "RSLB"
  *   0x04 u32 version = 1
@@ -28,16 +27,12 @@ import java.io.OutputStream
  *       +0x21 3B  padding (0)
  *   block data: per block = 5B props + LZMA1 stream (no end marker)
  *
- * Blocks decode independently with a KNOWN uncompressed size (no EOS marker
- * in the stream), so LZMAInputStream's known-size path is used.
+ * Blocks decode independently with a KNOWN uncompressed size (no EOS marker in the
+ * stream), so LZMAInputStream's known-size path is used. Decompression only — never re-encoded.
  *
- * Decompression only — the app does not re-encode RSLB.
- *
- * **流式**：逐块解压直接写进调用方的 [OutputStream]，峰值内存是"一个块"
- * （≤ [MAX_BLOCK_SIZE]）而不是整个解压结果。原先的
- * `ByteArrayOutputStream(totalUncomp.toInt())` 本身就是一次几百 MB 的分配，
- * 是 500M 级数据包闪退的一环。[decompress] 那个 ByteArray 入口只是薄封装，
- * 仅供 packer 与单测使用。
+ * **流式**：逐块解压直接写进调用方的 [OutputStream]，峰值内存只有一个块（≤ [MAX_BLOCK_SIZE]）。
+ * 原先 `ByteArrayOutputStream(totalUncomp.toInt())` 本身就是一次几百 MB 的分配，是 500M 级
+ * 数据包闪退的一环。[decompress] 的 ByteArray 入口只是薄封装，仅供 packer 与单测使用。
  */
 object RslbDecompressor {
 
@@ -152,10 +147,10 @@ object RslbDecompressor {
         expectedSize: Int,
         sink: OutputStream
     ) {
-        // 5-byte props layout: [0] = LZMA props byte (lc/lp/pb), [1..4] = dict_size (LE).
-        // xz 1.10's LZMAInputStream has no (InputStream, long, byte[]) ctor — the
-        // props must be decomposed into (propsByte, dictSize). Validate dictSize
-        // before constructing so a corrupt file can't trigger a huge allocation.
+        // 5-byte props: [0] = LZMA props byte (lc/lp/pb), [1..4] = dict_size (LE).
+        // xz 1.10's LZMAInputStream has no (InputStream, long, byte[]) ctor — the props must be
+        // decomposed into (propsByte, dictSize); validate dictSize first so a corrupt file can't
+        // trigger a huge allocation.
         val propsByte = props[0]
         val dictSize = (props[1].toInt() and 0xFF) or
             ((props[2].toInt() and 0xFF) shl 8) or

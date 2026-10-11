@@ -6,10 +6,8 @@ import com.google.gson.JsonObject
 import java.io.ByteArrayOutputStream
 
 /**
- * RTON binary format encoder — port of pyvz2's JSONDecoder (pyvz2rton.py).
- *
- * Converts Gson JsonObject → RTON binary bytes.
- * All strings use cached encoding (0x90/0x91) matching pyvz2.
+ * RTON binary encoder — port of pyvz2's JSONDecoder (pyvz2rton.py): Gson JsonObject → RTON bytes.
+ * All strings use cached encoding (0x90/0x91), matching pyvz2.
  */
 object RtonEncoder {
 
@@ -155,7 +153,7 @@ object RtonEncoder {
 
     private fun writeUtf8Text(out: ByteArrayOutputStream, s: String) {
         val bytes = s.toByteArray(Charsets.UTF_8)
-        out.writeVarint(s.length)    // character count
+        out.writeVarint(s.length)    // 名义上是「字符数」，实际写 UTF-16 code unit 数（与 pyvz2 一致）；解析端不读，含代理对也无害
         out.writeVarint(bytes.size)  // byte count
         out.write(bytes)
     }
@@ -266,8 +264,7 @@ object RtonEncoder {
     // ---- Public API ----
 
     /**
-     * Encode a JsonObject to RTON binary format.
-     * Output includes RTON header + version (1) + body + DONE footer.
+     * Encode a JsonObject to RTON: "RTON" header + version(1) + body + "DONE" footer.
      */
     fun encode(json: JsonObject, version: Int = 1): ByteArray {
         val out = ByteArrayOutputStream()
@@ -280,10 +277,9 @@ object RtonEncoder {
         out.write(((version ushr 16) and 0xFF))
         out.write(((version ushr 24) and 0xFF))
 
-        // Body — top-level object without 0x85 tag (matching pyvz2's encode_root_object)
+        // Body — top-level object without the 0x85 tag (matching pyvz2's encode_root_object)
         encodeObject(json, cache, out, includeTag = false)
 
-        // Footer: "DONE"
         out.write("DONE".toByteArray(Charsets.US_ASCII))
         return out.toByteArray()
     }

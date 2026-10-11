@@ -3,13 +3,10 @@ package com.example.z_editor.datapack.smf
 /**
  * PTX 纹理解码器（纯 Kotlin / JVM 可测，无 Android 依赖）。
  *
- * 解包出来的 `.ptx` 是 **raw 纹理字节，没有自描述头**（前 32 字节就是图像数据）。
- * 尺寸/格式必须由外部提供，来源是 **RSB 容器的 PTX_INFO 表**：
- *   RsbHeadInfo:      ptx_Number@84, ptxInfo_BeginOffset@88, ptxInfo_EachLength@92
- *   RsbPtxInfo 条目:  [0]width [4]height [8]check [12]format [16]alphaSize [20]alphaFormat
- *
- * 某个 image 条目的全局 PTX_INFO 下标 =
- *   `rsgpInfo[子组].ptxBeforeNumber + entry.part1Index`
+ * `.ptx` 是 **raw 纹理字节，没有自描述头**（前 32 字节就是图像数据），尺寸/格式必须由外部提供：
+ * 来源是 RSB 容器的 PTX_INFO 表——RsbHeadInfo 的 ptx_Number@84 / ptxInfo_BeginOffset@88 /
+ * ptxInfo_EachLength@92，条目为 [0]width [4]height [8]check [12]format [16]alphaSize [20]alphaFormat。
+ * 某 image 条目的全局下标 = `rsgpInfo[子组].ptxBeforeNumber + entry.part1Index`。
  */
 object PtxDecoder {
 
@@ -56,7 +53,7 @@ object PtxDecoder {
         else -> "未知($format)"
     }
 
-    /** 该格式是否已实现解码。UI 可据此提示"跳过 N 张未支持格式"。 */
+    /** 该格式是否已实现解码（UI 据此提示「跳过 N 张未支持格式」）。 */
     fun isSupported(format: Int): Boolean = when (format) {
         FMT_ARGB8888, FMT_RGBA4444, FMT_ETC1_RGB, FMT_DXT5_RGBA -> true
         in ASTC_BLOCK -> true
@@ -138,10 +135,9 @@ object PtxDecoder {
 
     // ---- format 1: RGBA4444 ----
     //
-    // 名字叫 RGBA4444，但 PopStudio `Texture/RGBA4444.Read` 取的半字节顺序是
-    // **R 在高位、A 在低位**（r = temp >> 12, g = (temp & 0xF00) >> 8,
-    // b = (temp & 0xF0) >> 4, a = temp & 0xF），即事实上的 ARGB4444。
-    // 这里按 PopStudio 来，别按名字想当然。
+    // 名字叫 RGBA4444，但 PopStudio `Texture/RGBA4444.Read` 的半字节顺序是 **R 在高位、A 在低位**
+    // （r = temp >> 12, g = (temp & 0xF00) >> 8, b = (temp & 0xF0) >> 4, a = temp & 0xF），
+    // 即事实上的 ARGB4444。这里按 PopStudio 来，别按名字想当然。
 
     private fun decodeRgba4444(data: ByteArray, info: PtxInfo): IntArray {
         val w = info.width
@@ -165,7 +161,7 @@ object PtxDecoder {
 
     /**
      * ETC1 修饰符幅度表，逐字抄自 PopStudio `ETCEncode.ETC1Modifiers`（8 张表 × 2 个幅度，**全为正**）。
-     * 索引方式：`[table][val] * (neg ? -1 : 1)`，其中 val 是索引位的 **LSB**、neg 是 MSB（即符号位）。
+     * 索引：`[table][val] * (neg ? -1 : 1)`，val 是索引位的 **LSB**、neg 是 MSB（符号位）。
      */
     private val ETC1_MODIFIERS = arrayOf(
         intArrayOf(2, 8), intArrayOf(5, 17), intArrayOf(9, 29), intArrayOf(13, 42),

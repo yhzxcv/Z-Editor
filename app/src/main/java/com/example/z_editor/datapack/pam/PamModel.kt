@@ -15,10 +15,7 @@ data class PamInfo(
 data class PamImage(
     val name: String?,
     val size: List<Int>?,
-    /**
-     * 恒 6 项：`[0] [2] [1] [3]` 是 2x2 矩阵（缩放/旋转），`[4] [5]` 是平移。
-     * 磁盘上的分量顺序就是 `[0] [2] [1] [3]`，读写两端已对称处理。
-     */
+    /** 恒 6 项：`[0] [2] [1] [3]` 是 2x2 矩阵、`[4] [5]` 是平移；磁盘上分量顺序即如此，读写已对称处理。 */
     val transform: List<Double>,
 )
 
@@ -28,9 +25,8 @@ data class PamSprite(
     val description: String?,
     @SerializedName("frame_rate") val frameRate: Double,
     /**
-     * `[起始帧, 帧数]`。磁盘上其实是三个 i16（第三个 = `起始帧 + 帧数 - 1`），
-     * 第三个可由前两个推出，已实测 471/471 成立，故不建模。
-     * v4 没有 work_area，此处为 `[0, 帧数]`。
+     * `[起始帧, 帧数]`。磁盘上其实是三个 i16（第三个 = 起始+帧数-1、可由前两个推出，实测 471/471
+     * 成立，故不建模）；v4 无 work_area，此处为 `[0, 帧数]`。
      */
     @SerializedName("work_area") val workArea: List<Int>,
     val frame: List<PamFrame>,
@@ -82,20 +78,18 @@ private val IDENTITY_TRANSFORM = listOf(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 private val MOVE_TRANSFORM_SIZES = setOf(2, 3, 6)
 
 /**
- * 把列表字段收敛为空列表。
- *
- * 声明上这些字段是非空的，但 **Gson 经 Unsafe 注入 null 时编译器并不知情**，
- * 所以此处收在可空接收者的扩展上，既不触发"多余的 safe call"告警，又真能兜住。
+ * 把列表字段收敛为空列表。声明上这些字段非空，但 **Gson 经 Unsafe 注入 null 时编译器并不知情**，
+ * 故收在可空接收者的扩展上（既不触发"多余的 safe call"告警，又真能兜住）。
  */
 private fun <T> List<T>?.orEmptyList(): List<T> = this ?: emptyList()
 
 /**
  * 把可能来自手写 JSON 的模型补全成 [PamBinaryWriter] 能安全写出的形态。
  *
- * Gson 不执行 Kotlin 默认值，所以这里必须显式兜底：省略 `timescale` 会得到
- * `0.0` 而不是 `1.0`，写出去就是一个值为 0 的 timescale flag。
+ * Gson 不执行 Kotlin 默认值，必须显式兜底：省略 `timescale` 得到的是 `0.0` 而非 `1.0`，
+ * 写出去就是一个值为 0 的 timescale flag。
  *
- * @throws IllegalArgumentException 无法补全（长度非法的 transform、超过 2 项的 position 等）
+ * @throws IllegalArgumentException 无法补全（长度非法的 transform、超 2 项的 position 等）
  */
 fun PamInfo.normalized(): PamInfo = copy(
     position = position.fixedDoubles(2, 0.0, "position"),
@@ -140,7 +134,7 @@ private fun List<Double>?.fixedDoubles(size: Int, fill: Double, field: String): 
     return subList(0, size)
 }
 
-/** writer 的强校验：形态非法时给出人话，而不是写出一个游戏读不懂的文件。 */
+/** writer 的强校验：形态非法时给人话，而不是写出一个游戏读不懂的文件。 */
 internal fun PamMove.requireWritableTransform(): List<Double> {
     val t = transform.orEmptyList()
     require(t.size in MOVE_TRANSFORM_SIZES) {
