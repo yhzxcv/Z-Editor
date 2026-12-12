@@ -47,7 +47,11 @@ object SmfPacker {
         /** Patches that matched no package file at all (reported, not injected). */
         val unmatchedPatches: List<String> = emptyList(),
         /** Count of patches applied via flat basename fallback (vs structured path). */
-        val flatFallbackCount: Int = 0
+        val flatFallbackCount: Int = 0,
+        /** true = 走的是新版 zstd 引擎（[SmfNewPacker]），false = 旧引擎。 */
+        val newFormat: Boolean = false,
+        /** 新版引擎顺带写出的校验文件名（`.tag.smf`）；旧引擎为 null。 */
+        val tagName: String? = null
     )
 
     /** A patch file that was skipped because it would match more than one file. */
@@ -99,7 +103,7 @@ object SmfPacker {
      * Lookup is **case-insensitive** — PvZ2 RSGP internal paths may differ in case from the
      * filesystem names ("PLANT.rton" vs "plant.rton"), and SAF findFile lands on FAT32/exFAT.
      */
-    private class PatchFiles(
+    internal class PatchFiles(
         private val bytesMap: Map<String, ByteArray>,
         private val lowerMap: Map<String, String>,
         val fileCount: Int
@@ -121,6 +125,15 @@ object SmfPacker {
             bytesMap[key]?.let { return it }
             val lowerKey = lowerMap[key.lowercase()] ?: return null
             return bytesMap[lowerKey]
+        }
+
+        companion object {
+            /** 从「补丁相对路径 → 字节」建索引（大小写不敏感层在构造时一并生成）。 */
+            fun from(files: Map<String, ByteArray>): PatchFiles {
+                val lower = HashMap<String, String>(files.size * 2)
+                for (key in files.keys) lower[key.lowercase()] = key
+                return PatchFiles(files, lower, files.size)
+            }
         }
     }
 
@@ -149,6 +162,14 @@ object SmfPacker {
                 ?: return Result.failure(Exception("无法访问补丁目录"))
 
             Log.d(TAG, "Pack: ${patchFiles.fileCount} patches indexed")
+
+            // ---- Step -1: 新版（zstd）容器走独立引擎 ----
+            // 判定只读文件头（comp_flags & 0x100），在整包读入之前分流，
+            // 旧格式路径保持原样、一个字节不动。
+            if (SmfNewPacker.isNewFormat(context, templateUri)) {
+                Log.d(TAG, "Detected new-format (zstd) RSB — using SmfNewPacker")
+                return SmfNewPacker.repack(context, templateUri, patchFiles, outputUri, outputName)
+            }
 
             var rawBytes =
                 context.contentResolver.openInputStream(templateUri)?.use { it.readBytes() }
@@ -289,7 +310,6 @@ object SmfPacker {
     private fun buildPatchFiles(context: Context, patchDirUri: Uri): PatchFiles? {
         val patchDir = DocumentFile.fromTreeUri(context, patchDirUri) ?: return null
         val map = mutableMapOf<String, ByteArray>()
-        val lowerMap = mutableMapOf<String, String>()
         var filesSeen = 0
 
         fun scan(dir: DocumentFile, prefix: String) {
@@ -311,7 +331,6 @@ object SmfPacker {
                         context.contentResolver.openInputStream(file.uri)?.use { it.readBytes() }
                     if (bytes != null) {
                         map[key] = bytes
-                        lowerMap[key.lowercase()] = key
                     }
                 } catch (_: Exception) {
                     // Skip unreadable files
@@ -324,7 +343,7 @@ object SmfPacker {
         if (map.isEmpty() && filesSeen > 0) {
             Log.w(TAG, "All $filesSeen files were filtered out — check permissions")
         }
-        return PatchFiles(map, lowerMap, map.size)
+        return PatchFiles.from(map)
     }
 
     // ---- Patch resolution — structure-first, flat fallback, ambiguity reporting ----
@@ -338,7 +357,7 @@ object SmfPacker {
      * @param unmatched patches that matched no file at all
      * @param flatFallbackCount how many patches were injected via basename fallback
      */
-    private data class PatchResolution(
+    internal data class PatchResolution(
         val patchByEntry: Map<String, ByteArray>,
         val subgroupOverrideBy: Map<String, ByteArray>,
         val ambiguous: List<AmbiguousPatch>,
@@ -365,7 +384,7 @@ object SmfPacker {
      * @param entries (subgroupName, entryInternalPath) pairs across all subgroups
      * @param subgroupNames subgroup names for whole-subgroup ".rsg" overrides
      */
-    private fun resolvePatches(
+    internal fun resolvePatches(
         patchFiles: PatchFiles,
         entries: List<Pair<String, String>>,
         subgroupNames: List<String>

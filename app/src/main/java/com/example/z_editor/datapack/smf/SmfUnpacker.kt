@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
+import com.github.luben.zstd.ZstdInputStreamNoFinalizer
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -26,6 +27,11 @@ import java.util.zip.Inflater
  * Deliberately shares SmfPacker's parseRsgpFileList / magic constants and does NOT
  * reuse any patching logic.  Data/image decompression uses a strict inflater
  * (fails loudly instead of silently returning garbage).
+ *
+ * **新旧两版容器**：旧版 CN 包 `comp_flags = 0`，段是裸数据；新版（4.3.0 起）所有
+ * 段的 `comp_flags` 都带 `0x100`，段体是 zstd。因此判定顺序必须是
+ * `0x100 → 裸数据/直存 → zlib`：新版 image 段也压缩但 bit0 = 0，先看 bit0 会把它
+ * 当裸数据；而新版有 10 个 `cds == dds` 的 zstd 段，也不能用尺寸相等反推裸数据。
  */
 object SmfUnpacker {
     private const val TAG = "SmfUnpacker"
@@ -48,6 +54,11 @@ object SmfUnpacker {
 
     private const val POPCAP_MAGIC = 0xDEADFED4.toInt()
     private const val READ_BUFFER = 64 * 1024
+
+    /** 新版 CN 包（4.3.0+）段压缩标志。出现即 zstd，优先级高于 bit0/bit1。 */
+    private const val COMP_FLAG_ZSTD = 0x100
+    private const val COMP_FLAG_DATA_ZLIB = 0x2
+    private const val COMP_FLAG_IMAGE_ZLIB = 0x1
 
     /** 外层 PopCap 压缩的三种候选布局：(流起始偏移, nowrap)。 */
     private val POPCAP_LAYOUTS = listOf(8 to false, 8 to true, 12 to false)
@@ -470,11 +481,29 @@ object SmfUnpacker {
     // ---- 段的打开 ----
 
     /**
-     * data 段。分支顺序与旧的 `slice/inflate` 判断逐条对齐，保证 `skippedOob` /
-     * `skippedInvalid` 的计数口径不变。
+     * data 段。判定顺序：
+     * 1. `0x100` → zstd（新版 CN 包）；
+     * 2. `bit1` 未置位 → 裸数据（旧版 CN 包全走这里）；
+     * 3. `cds == dds` → RIFF 原样直存（init.rsb 的 Global_Data，不能当 zlib 解）；
+     * 4. 否则 zlib。
+     *
+     * 旧版分支保持原样，保证 `skippedOob` / `skippedInvalid` 的计数口径不变。
      */
     private fun openDataSection(src: ByteSource, sg: Subgroup, workDir: File): Section? {
-        if (sg.compFlags and 2 == 0) return slice(src, sg.rsgOffset + sg.dataOffset, sg.compDataSize)
+        if (sg.compFlags and COMP_FLAG_ZSTD != 0) {
+            if (sg.compDataSize == 0L) return null
+            if (sg.decompDataSize !in 1..MAX_DECOMP_SIZE.toLong()) return null
+            return zstdSection(
+                src, sg.rsgOffset + sg.dataOffset, sg.compDataSize, sg.decompDataSize, workDir, "data"
+            )
+        }
+        if (sg.compFlags and COMP_FLAG_DATA_ZLIB == 0) {
+            return slice(src, sg.rsgOffset + sg.dataOffset, sg.compDataSize)
+        }
+        // init.rsb 的 Global_Data：flags 标了压缩，但 cds == dds，实际是 RIFF 原样直存。
+        if (sg.compDataSize == sg.decompDataSize) {
+            return slice(src, sg.rsgOffset + sg.dataOffset, sg.compDataSize)
+        }
         if (sg.compDataSize == 0L) return null
         if (sg.decompDataSize !in 1..MAX_DECOMP_SIZE.toLong()) return null
         return inflateSection(
@@ -482,10 +511,22 @@ object SmfUnpacker {
         )
     }
 
-    /** image 段。同上。 */
+    /**
+     * image 段。判定顺序：zstd → 裸数据 → zlib。
+     * 新版 image 段也压缩但 **bit0 = 0**，所以 `0x100` 必须先判，否则会被当成裸数据。
+     */
     private fun openImageSection(src: ByteSource, sg: Subgroup, workDir: File): Section? {
         if (sg.decompImageSize == 0L) return null
-        if (sg.compFlags and 1 == 0) return slice(src, sg.rsgOffset + sg.imageOffset, sg.compImageSize)
+        if (sg.compFlags and COMP_FLAG_ZSTD != 0) {
+            if (sg.compImageSize == 0L) return null
+            if (sg.decompImageSize !in 1..MAX_DECOMP_SIZE.toLong()) return null
+            return zstdSection(
+                src, sg.rsgOffset + sg.imageOffset, sg.compImageSize, sg.decompImageSize, workDir, "image"
+            )
+        }
+        if (sg.compFlags and COMP_FLAG_IMAGE_ZLIB == 0) {
+            return slice(src, sg.rsgOffset + sg.imageOffset, sg.compImageSize)
+        }
         if (sg.compImageSize == 0L) return null
         if (sg.decompImageSize !in 1..MAX_DECOMP_SIZE.toLong()) return null
         return inflateSection(
@@ -500,10 +541,6 @@ object SmfUnpacker {
         return SourceSlice(src, start, size)
     }
 
-    /**
-     * 解压一段。小段放内存，大段落临时文件 —— 大包的 image 段解压后能到几百 MB，正是原先
-     * `copyOfRange` 把堆撑爆的地方。
-     */
     private fun inflateSection(
         src: ByteSource,
         start: Long,
@@ -511,18 +548,46 @@ object SmfUnpacker {
         decompSize: Long,
         workDir: File,
         tag: String
+    ): Section? = decompressSection(src, start, compSize, decompSize, workDir, tag, "zlib") { sink ->
+        inflateTo(src, start, compSize, sink)
+    }
+
+    private fun zstdSection(
+        src: ByteSource,
+        start: Long,
+        compSize: Long,
+        decompSize: Long,
+        workDir: File,
+        tag: String
+    ): Section? = decompressSection(src, start, compSize, decompSize, workDir, tag, "zstd") { sink ->
+        zstdTo(src, start, compSize, decompSize, sink)
+    }
+
+    /**
+     * 解压一段。小段放内存，大段落临时文件 —— 大包的 image 段解压后能到几百 MB，正是原先
+     * `copyOfRange` 把堆撑爆的地方。
+     */
+    private fun decompressSection(
+        src: ByteSource,
+        start: Long,
+        compSize: Long,
+        decompSize: Long,
+        workDir: File,
+        tag: String,
+        codec: String,
+        decompress: (OutputStream) -> Unit
     ): Section? {
         if (start < 0 || compSize <= 0 || start + compSize > src.size) return null
         return try {
             if (decompSize <= IN_MEMORY_SECTION_LIMIT) {
                 val dest = ByteArray(decompSize.toInt())
                 val sink = FixedBufferStream(dest)
-                inflateTo(src, start, compSize, sink)
+                decompress(sink)
                 MemorySection(if (sink.written == dest.size) dest else dest.copyOf(sink.written))
             } else {
                 val file = File(workDir, "section_$tag.bin")
                 try {
-                    FileOutputStream(file).use { inflateTo(src, start, compSize, it) }
+                    FileOutputStream(file).use { decompress(it) }
                     FileSection.open(file)
                 } catch (e: Exception) {
                     runCatching { file.delete() }
@@ -530,7 +595,7 @@ object SmfUnpacker {
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "$tag 段解压失败（已按跳过处理）", e)
+            Log.w(TAG, "$tag 段 $codec 解压失败（已按跳过处理）", e)
             null
         }
     }
@@ -630,6 +695,40 @@ object SmfUnpacker {
             }
         } finally {
             inflater.end()
+        }
+    }
+
+    /**
+     * 从 [src] 的 `[offset, offset+compSize)` 解一个 zstd 帧写进 [sink]。
+     *
+     * 新版 CN 包在帧后按 4 KB 对齐补零（补零 < 4096），而 `compSize` **包含**这段补零。
+     * 不能用"读到 -1 为止"：zstd-jni 的流在帧结束后不会干净地返回 -1，它会把后面的零
+     * 当作下一帧的开头继续解析，抛 `ZstdIOException: Unknown frame descriptor`。
+     * 规范保证一段一个帧、输出恰好 `decompSize` 字节，所以以声明尺寸为终点、产满即停。
+     */
+    private fun zstdTo(
+        src: ByteSource,
+        offset: Long,
+        compSize: Long,
+        decompSize: Long,
+        sink: OutputStream
+    ) {
+        if (offset < 0 || compSize <= 0 || offset + compSize > src.size) {
+            throw IllegalStateException("压缩数据区间越界")
+        }
+        src.window(offset, compSize).use { window ->
+            ZstdInputStreamNoFinalizer(window).use { zin ->
+                val outBuf = ByteArray(READ_BUFFER)
+                var total = 0L
+                while (total < decompSize) {
+                    val want = minOf(outBuf.size.toLong(), decompSize - total).toInt()
+                    val n = zin.read(outBuf, 0, want)
+                    if (n <= 0) break
+                    total += n
+                    sink.write(outBuf, 0, n)
+                }
+                if (total != decompSize) throw IllegalStateException("解压数据不完整")
+            }
         }
     }
 

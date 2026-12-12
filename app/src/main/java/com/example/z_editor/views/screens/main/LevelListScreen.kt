@@ -43,14 +43,12 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -66,13 +64,9 @@ import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -110,7 +104,6 @@ import com.example.z_editor.data.repository.FileItem
 import com.example.z_editor.data.repository.FileOpResult
 import com.example.z_editor.data.repository.LevelRepository
 import com.example.z_editor.data.repository.TemplateEntry
-import com.example.z_editor.views.components.LocaleUtils
 import com.example.z_editor.views.components.OpenDocumentTreeFixed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -125,7 +118,6 @@ fun LevelListScreen(
     onToggleTheme: () -> Unit,
     uiScale: Float,
     onUiScaleChange: (Float) -> Unit,
-    onLanguageChange: (String) -> Unit,
     onLevelClick: (String, Uri) -> Unit,
     onAboutClick: () -> Unit,
     onDataPackToolsClick: () -> Unit = {},
@@ -188,7 +180,6 @@ fun LevelListScreen(
 
     var showUiScaleDialog by remember { mutableStateOf(false) }
 
-    var showLanguageSheet by remember { mutableStateOf(false) }
 
     // ======================== 2. 核心逻辑 ========================
 
@@ -628,15 +619,6 @@ fun LevelListScreen(
                             )
                             HorizontalDivider()
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.level_list_screen_item_language)) },
-                                onClick = {
-                                    showMenu = false
-                                    showLanguageSheet = true
-                                },
-                                leadingIcon = { Icon(Icons.Default.Language, null) }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.level_list_screen_item_experimental)) },
                                 onClick = {
                                     showMenu = false
@@ -666,14 +648,6 @@ fun LevelListScreen(
                                 }
                             )
                         }
-                    }
-                    if (showLanguageSheet) {
-                        LanguageSelectSheet(
-                            onDismiss = { showLanguageSheet = false },
-                            onSelect = { langCode ->
-                                onLanguageChange(langCode)
-                            }
-                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -1507,101 +1481,6 @@ fun FileItemRow(
                             tint = MaterialTheme.colorScheme.onError.copy(alpha = 0.8f),
                             modifier = Modifier.size(20.dp)
                         )
-                    }
-                }
-            }
-        }
-    }
-}
-
-data class LanguageOption(
-    val name: String,
-    val code: String
-)
-
-val supportedLanguages = listOf(
-    LanguageOption("简体中文", "zh"),
-    LanguageOption("English", "en"),
-)
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun LanguageSelectSheet(
-    onDismiss: () -> Unit,
-    onSelect: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val currentLang = remember { LocaleUtils.getSavedLanguage(context) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        dragHandle = { BottomSheetDefaults.DragHandle() },
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 48.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.level_list_screen_language_select),
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                modifier = Modifier.padding(bottom = 16.dp, start = 12.dp)
-            )
-
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                ),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column {
-                    supportedLanguages.forEachIndexed { index, lang ->
-                        val isSelected = currentLang == lang.code
-
-                        ListItem(
-                            modifier = Modifier.clickable {
-                                if (!isSelected) onSelect(lang.code)
-                                onDismiss()
-                            },
-                            headlineContent = {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Language,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(Modifier.width(16.dp))
-                                    Text(
-                                        text = lang.name,
-                                        style = MaterialTheme.typography.bodyLarge
-                                    )
-                                }
-                            },
-                            trailingContent = {
-                                RadioButton(
-                                    selected = isSelected,
-                                    onClick = null
-                                )
-                            },
-                            colors = ListItemDefaults.colors(
-                                containerColor = Color.Transparent
-                            )
-                        )
-                        if (index < supportedLanguages.size - 1) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant
-                            )
-                        }
                     }
                 }
             }

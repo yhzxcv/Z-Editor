@@ -1,6 +1,7 @@
 package com.example.z_editor
 
 import android.content.Context
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -29,18 +30,19 @@ import androidx.compose.ui.unit.Density
 import androidx.core.content.edit
 import com.example.z_editor.ui.theme.LocalDarkTheme
 import com.example.z_editor.ui.theme.PVZ2LevelEditorTheme
-import com.example.z_editor.views.components.LocaleUtils
 import com.example.z_editor.datapack.ui.DataPackToolsScreen
 import com.example.z_editor.views.screens.main.AboutScreen
 import com.example.z_editor.views.screens.main.EditorScreen
 import com.example.z_editor.views.screens.main.LevelListScreen
 import com.example.z_editor.views.screens.main.StorageSettingsScreen
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: Context) {
-        val lang = LocaleUtils.getSavedLanguage(newBase)
-        val context = LocaleUtils.applyLocale(newBase, lang)
-        super.attachBaseContext(context)
+        val locale = Locale.SIMPLIFIED_CHINESE
+        Locale.setDefault(locale)
+        val config = Configuration(newBase.resources.configuration).apply { setLocale(locale) }
+        super.attachBaseContext(newBase.createConfigurationContext(config))
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,10 +81,6 @@ class MainActivity : ComponentActivity() {
                             onUiScaleChange = { newScale ->
                                 uiScale = newScale
                                 prefs.edit { putFloat("ui_scale", newScale) }
-                            },
-                            onLanguageChange = { langCode ->
-                                LocaleUtils.saveLanguage(this@MainActivity, langCode)
-                                this@MainActivity.recreate()
                             }
                         )
                     }
@@ -105,8 +103,7 @@ fun AppNavigation(
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
     uiScale: Float,
-    onUiScaleChange: (Float) -> Unit,
-    onLanguageChange: (String) -> Unit
+    onUiScaleChange: (Float) -> Unit
 ) {
     var currentScreen by remember { mutableStateOf(ScreenState.LevelList) }
     var currentFileUri by remember { mutableStateOf<Uri?>(null) }
@@ -147,7 +144,6 @@ fun AppNavigation(
                     onDataPackToolsClick = {
                         currentScreen = ScreenState.DataPackTools
                     },
-                    onLanguageChange = onLanguageChange,
                     onStorageSettingsClick = {
                         currentScreen = ScreenState.StorageSettings
                     },

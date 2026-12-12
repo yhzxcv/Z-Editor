@@ -526,12 +526,14 @@ fun SmfPackerScreen(onBack: () -> Unit) {
                             }
                             Spacer(Modifier.height(8.dp))
                             ResultRow("输出文件", result.outputName)
+                            if (result.newFormat) ResultRow("容器格式", "新版 zstd")
                             ResultRow("补丁注入", "${result.patchesApplied} 个文件")
                             ResultRow("子组修改", "${result.subgroupsModified} 个")
                             if (result.flatFallbackCount > 0) {
                                 ResultRow("文件名回退", "${result.flatFallbackCount} 个")
                             }
                             ResultRow("输出大小", formatSize(result.outputSize))
+                            result.tagName?.let { ResultRow("校验文件", it) }
                         }
                     }
                 }
@@ -635,6 +637,14 @@ fun SmfPackerScreen(onBack: () -> Unit) {
                 body = "packer/original/ — 存放原始数据包模板\n" +
                         "packer/patches/ — 存放修改后的补丁文件（按包内路径建子目录）\n" +
                         "packer/output/ — 打包输出目录"
+            )
+            HelpSection(
+                title = "新版数据包（4.3.0+）",
+                body = "• 自动识别新版 zstd 容器，走独立打包引擎\n" +
+                        "• 仅支持替换已有文件：不新增、不删除\n" +
+                        "• 不支持修改图像子组（PTX），也不支持 .rsg 整组覆盖\n" +
+                        "• 补丁按原样写入，不会自动做 .json → RTON 加密（需要时先用 RTON 转换）\n" +
+                        "• 会在输出目录自动写出 <X>.rsb.tag.smf 校验文件，必须与数据包一起安装"
             )
             HelpSection(
                 title = "注意事项",
